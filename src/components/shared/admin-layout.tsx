@@ -236,10 +236,11 @@ function SidebarNav({
       {menuItems.map((item) => {
         const [itemPath, itemQuery] = item.href.split('?');
         const itemTab = itemQuery ? new URLSearchParams(itemQuery).get('tab') : null;
+        const normalizedPathname = pathname.replace(/\/$/, '') || '/';
         const normalizedCurrentTab = currentTab === 'klasemen' ? 'rekap' : currentTab;
         const isActive = itemTab
-          ? pathname === itemPath && normalizedCurrentTab === itemTab
-          : pathname === itemPath &&
+          ? normalizedPathname === itemPath && normalizedCurrentTab === itemTab
+          : normalizedPathname === itemPath &&
             (!normalizedCurrentTab || (itemPath === '/admin' && normalizedCurrentTab === 'settings'));
         const Icon = item.icon;
 
