@@ -65,6 +65,12 @@ function AdminContent() {
   const [isDeletingAthlete, setIsDeletingAthlete] = useState(false);
   const [clearAthletesOpen, setClearAthletesOpen] = useState(false);
   const [isClearingAthletes, setIsClearingAthletes] = useState(false);
+  const [scoreToClear, setScoreToClear] = useState<Match | null>(null);
+  const [isClearingSingleScore, setIsClearingSingleScore] = useState(false);
+  const [clearScoresOpen, setClearScoresOpen] = useState(false);
+  const [isClearingScores, setIsClearingScores] = useState(false);
+  const [clearMatchesOpen, setClearMatchesOpen] = useState(false);
+  const [isClearingMatches, setIsClearingMatches] = useState(false);
 
   // Real-time Database State
   const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
@@ -2549,136 +2555,406 @@ function AdminContent() {
         {/* ============================================================ */}
         {/* TAB 6: KLASEMEN & REKAPITULASI */}
         {/* ============================================================ */}
-        {activeTab === 'rekap' && (
-          <div className="space-y-6">
-            <Card className="border-t-4 border-t-emerald-600">
-              <CardHeader className="pb-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <BarChart3 className="w-5 h-5 text-emerald-600" />
-                      Klasemen Live & Rekapitulasi Kejuaraan
-                    </CardTitle>
-                    <CardDescription className="text-xs">
-                      Peringkat atlet terkini, cetak lembar nilai resmi bertanda tangan, dan ekspor CSV/Excel.
-                    </CardDescription>
+        {activeTab === 'rekap' && (() => {
+          const scoredMatches = [...matches]
+            .filter(m => (m.final_score ?? 0) > 0 || (m.speed_kick_total_points ?? 0) > 0 || m.status === 'selesai')
+            .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
+
+          return (
+            <div className="space-y-6">
+              <Card className="border-t-4 border-t-emerald-600">
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <BarChart3 className="w-5 h-5 text-emerald-600" />
+                        Klasemen Live & Rekapitulasi Kejuaraan
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Peringkat atlet terkini, cetak lembar nilai resmi bertanda tangan, dan ekspor CSV/Excel.
+                      </CardDescription>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={scoredMatches.length === 0 && matches.length === 0}
+                        onClick={() => setClearScoresOpen(true)}
+                        className="text-xs font-bold border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 gap-2 px-3.5 h-9 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" /> Hapus Hasil Penilaian
+                      </Button>
+                      <Button
+                        onClick={() => setIsRecapOpen(true)}
+                        className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] gap-2 px-4 h-9 text-white cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4" /> Buka Modal Rekap & Ekspor
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Button 
-                      onClick={() => setIsRecapOpen(true)}
-                      className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] gap-2 px-4 h-9 text-white"
-                    >
-                      <FileSpreadsheet className="w-4 h-4" /> Buka Modal Rekap & Ekspor
-                    </Button>
+                </CardHeader>
+                <CardContent>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
+                          <th className="py-2.5 px-3">Rank</th>
+                          <th className="py-2.5 px-3">Partai</th>
+                          <th className="py-2.5 px-3">Nama Atlet</th>
+                          <th className="py-2.5 px-3">Kategori</th>
+                          <th className="py-2.5 px-3 text-center">Form 1</th>
+                          <th className="py-2.5 px-3 text-center">Form 2</th>
+                          <th className="py-2.5 px-3 text-center">Skor Akhir</th>
+                          <th className="py-2.5 px-3 text-center">Medali</th>
+                          <th className="py-2.5 px-3 text-center">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {scoredMatches.map((m, idx) => (
+                          <tr key={m.id} className="hover:bg-gray-50">
+                            <td className="py-3 px-3 font-black text-sm">
+                              {idx === 0 && <span className="text-amber-500">🥇 1</span>}
+                              {idx === 1 && <span className="text-slate-400">🥈 2</span>}
+                              {idx === 2 && <span className="text-amber-700">🥉 3</span>}
+                              {idx > 2 && idx + 1}
+                            </td>
+                            <td className="py-3 px-3 font-bold">#{m.match_number} (Lap {m.arena_code})</td>
+                            <td className="py-3 px-3">
+                              <div className="font-bold text-gray-900">{m.athlete?.name}</div>
+                              {m.athlete?.athlete2_name && (
+                                <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
+                              )}
+                              <div className="text-[10px] text-gray-500">{m.athlete?.contingent}</div>
+                            </td>
+                            <td className="py-3 px-3 font-semibold text-gray-700">{m.category_name}</td>
+                            <td className="py-3 px-3 text-center font-mono">
+                              {m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}
+                            </td>
+                            <td className="py-3 px-3 text-center font-mono">
+                              {m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}
+                            </td>
+                            <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
+                              {m.final_score !== null && m.final_score !== undefined ? m.final_score.toFixed(3) : '-'}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 font-bold text-[10px]">EMAS</Badge>}
+                              {idx === 1 && <Badge variant="secondary" className="font-bold text-[10px]">PERAK</Badge>}
+                              {idx === 2 && <Badge variant="outline" className="border-amber-700 text-amber-800 font-bold text-[10px]">PERUNGGU</Badge>}
+                              {idx > 2 && <span className="text-gray-400 text-[10px]">-</span>}
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setScoreToClear(m)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
+                                title="Hapus hasil penilaian partai ini"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Hapus</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {scoredMatches.length === 0 && (
+                          <tr>
+                            <td colSpan={9} className="py-8 text-center text-gray-400 italic">
+                              Belum ada skor pertandingan yang masuk.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
-                        <th className="py-2.5 px-3">Rank</th>
-                        <th className="py-2.5 px-3">Partai</th>
-                        <th className="py-2.5 px-3">Nama Atlet</th>
-                        <th className="py-2.5 px-3">Kategori</th>
-                        <th className="py-2.5 px-3 text-center">Form 1</th>
-                        <th className="py-2.5 px-3 text-center">Form 2</th>
-                        <th className="py-2.5 px-3 text-center">Skor Akhir</th>
-                        <th className="py-2.5 px-3 text-center">Medali</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {[...matches].filter(m => (m.final_score ?? 0) > 0).sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0)).map((m, idx) => (
-                        <tr key={m.id} className="hover:bg-gray-50">
-                          <td className="py-3 px-3 font-black text-sm">
-                            {idx === 0 && <span className="text-amber-500">🥇 1</span>}
-                            {idx === 1 && <span className="text-slate-400">🥈 2</span>}
-                            {idx === 2 && <span className="text-amber-700">🥉 3</span>}
-                            {idx > 2 && idx + 1}
-                          </td>
-                          <td className="py-3 px-3 font-bold">#{m.match_number} (Lap {m.arena_code})</td>
-                          <td className="py-3 px-3">
-                            <div className="font-bold text-gray-900">{m.athlete?.name}</div>
-                            {m.athlete?.athlete2_name && (
-                              <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
-                            )}
-                            <div className="text-[10px] text-gray-500">{m.athlete?.contingent}</div>
-                          </td>
-                          <td className="py-3 px-3 font-semibold text-gray-700">{m.category_name}</td>
-                          <td className="py-3 px-3 text-center font-mono">
-                            {m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}
-                          </td>
-                          <td className="py-3 px-3 text-center font-mono">
-                            {m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}
-                          </td>
-                          <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
-                            {m.final_score !== null && m.final_score !== undefined ? m.final_score.toFixed(3) : '-'}
-                          </td>
-                          <td className="py-3 px-3 text-center">
-                            {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 font-bold text-[10px]">EMAS</Badge>}
-                            {idx === 1 && <Badge variant="secondary" className="font-bold text-[10px]">PERAK</Badge>}
-                            {idx === 2 && <Badge variant="outline" className="border-amber-700 text-amber-800 font-bold text-[10px]">PERUNGGU</Badge>}
-                            {idx > 2 && <span className="text-gray-400 text-[10px]">-</span>}
-                          </td>
-                        </tr>
-                      ))}
-                      {[...matches].filter(m => (m.final_score ?? 0) > 0).length === 0 && (
-                        <tr>
-                          <td colSpan={8} className="py-8 text-center text-gray-400 italic">
-                            Belum ada skor pertandingan yang masuk.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
+                </CardContent>
+              </Card>
+            </div>
+          );
+        })()}
 
         {/* ============================================================ */}
         {/* TAB 8: RESET TURNAMEN */}
         {/* ============================================================ */}
         {activeTab === 'reset' && (
-          <Card className="border-red-300">
-            <CardHeader className="bg-red-50/50 rounded-t-xl">
-              <CardTitle className="text-base text-red-900 flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-red-600" />
-                Zona Berbahaya: Reset Data Turnamen
-              </CardTitle>
-              <CardDescription className="text-xs text-red-700">
-                Tindakan ini akan mengembalikan seluruh status skor pertandingan ke nol.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 pt-4">
-              <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-2">
-                <p className="font-bold">Ketik teks konfirmasi berikut untuk mereset seluruh skor:</p>
-                <p className="font-mono bg-white p-2 rounded border border-red-300 font-black">RESET TURNAMEN SEKARANG</p>
-                <Input
-                  value={resetInput}
-                  onChange={(e) => setResetInput(e.target.value)}
-                  placeholder="Ketik teks konfirmasi di sini..."
-                  className="bg-white text-xs"
-                />
-              </div>
+          <div className="space-y-6">
+            <Card className="border-amber-300">
+              <CardHeader className="bg-amber-50/60 rounded-t-xl">
+                <CardTitle className="text-base text-amber-950 flex items-center gap-2">
+                  <Trash2 className="h-5 w-5 text-amber-700" />
+                  Hapus Data Hasil Penilaian
+                </CardTitle>
+                <CardDescription className="text-xs text-amber-800">
+                  Bersihkan nilai juri dan skor pertandingan di database cloud (cocok setelah selesai uji coba penjurian). Data atlet, wasit, user, dan pengaturan tetap aman.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/30 flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-gray-900">1. Hapus Skor Saja (Pertahankan Jadwal Partai)</p>
+                    <p className="text-[11px] text-gray-600">
+                      Menghapus seluruh nilai juri, skor Form 1/2, dan skor akhir menjadi kosong serta mengembalikan status partai ke <span className="font-bold">Menunggu</span> agar bisa dinilai ulang.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={matches.length === 0 || isClearingScores}
+                    onClick={() => setClearScoresOpen(true)}
+                    className="w-full text-xs font-bold border-amber-400 text-amber-900 hover:bg-amber-100 gap-2 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" /> Hapus Semua Skor Penilaian ({matches.length} Partai)
+                  </Button>
+                </div>
 
-              <Button
-                variant="destructive"
-                disabled={resetInput !== 'RESET TURNAMEN SEKARANG'}
-                onClick={() => {
-                  localStorage.clear();
-                  window.location.reload();
-                }}
-                className="w-full text-xs font-bold"
-              >
-                Reset Seluruh Skor Turnamen
-              </Button>
-            </CardContent>
-          </Card>
+                <div className="p-4 rounded-xl border border-red-200 bg-red-50/30 flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-red-900">2. Hapus Semua Data Penilaian & Antrean Partai</p>
+                    <p className="text-[11px] text-red-700">
+                      Menghapus seluruh catatan partai beserta seluruh hasil penilaiannya secara permanen dari Firebase. Data master atlet, wasit, dan user tidak terhapus.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={matches.length === 0 || isClearingMatches}
+                    onClick={() => setClearMatchesOpen(true)}
+                    className="w-full text-xs font-bold gap-2 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" /> Hapus Semua Partai & Hasil Penilaian
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="border-red-300">
+              <CardHeader className="bg-red-50/50 rounded-t-xl">
+                <CardTitle className="text-base text-red-900 flex items-center gap-2">
+                  <AlertTriangle className="h-5 w-5 text-red-600" />
+                  Zona Berbahaya: Reset Seluruh Skor Turnamen
+                </CardTitle>
+                <CardDescription className="text-xs text-red-700">
+                  Tindakan ini akan mengosongkan seluruh skor penilaian di database Firebase dan membersihkan cache lokal browser.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 pt-4">
+                <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-2">
+                  <p className="font-bold">Ketik teks konfirmasi berikut untuk mereset seluruh skor:</p>
+                  <p className="font-mono bg-white p-2 rounded border border-red-300 font-black">RESET TURNAMEN SEKARANG</p>
+                  <Input
+                    value={resetInput}
+                    onChange={(e) => setResetInput(e.target.value)}
+                    placeholder="Ketik teks konfirmasi di sini..."
+                    className="bg-white text-xs"
+                  />
+                </div>
+
+                <Button
+                  variant="destructive"
+                  loading={isClearingScores}
+                  disabled={resetInput !== 'RESET TURNAMEN SEKARANG' || isClearingScores}
+                  onClick={async () => {
+                    setIsClearingScores(true);
+                    const result = await dbService.clearAllScores();
+                    setIsClearingScores(false);
+                    setResetInput('');
+                    if (result.error) {
+                      setAlertMessage(`Skor lokal dibersihkan, tetapi gagal sinkron ke cloud: ${result.error}`);
+                    } else {
+                      setAlertMessage(
+                        `Berhasil mereset hasil penilaian pada ${result.clearedCount} partai${result.syncedToCloud ? ' di database Firebase' : ''}.`
+                      );
+                    }
+                  }}
+                  className="w-full text-xs font-bold cursor-pointer"
+                >
+                  Reset Seluruh Skor Turnamen
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
         )}
       </div>
+
+      {/* Dialog Konfirmasi Hapus Nilai 1 Partai */}
+      <Dialog open={Boolean(scoreToClear)} onOpenChange={(open) => { if (!open && !isClearingSingleScore) setScoreToClear(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base text-red-800 flex items-center gap-2">
+              <Trash2 className="w-5 h-5 text-red-600" />
+              Hapus Hasil Penilaian Partai #{scoreToClear?.match_number}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-gray-600 pt-1">
+              Atlet: <span className="font-bold text-gray-900">{scoreToClear?.athlete?.name || '-'}</span> ({scoreToClear?.category_name}) • Skor saat ini:{' '}
+              <span className="font-mono font-bold text-[#C8102E]">
+                {scoreToClear?.final_score !== null && scoreToClear?.final_score !== undefined
+                  ? scoreToClear.final_score.toFixed(3)
+                  : '-'}
+              </span>
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-xs text-gray-600">
+            Pilih apakah hanya ingin menghapus skor (agar bisa dinilai ulang) atau menghapus catatan partai ini sepenuhnya dari daftar pertandingan.
+          </p>
+          <DialogFooter className="flex-col sm:flex-row gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isClearingSingleScore}
+              onClick={() => setScoreToClear(null)}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              loading={isClearingSingleScore}
+              disabled={isClearingSingleScore}
+              onClick={async () => {
+                if (!scoreToClear) return;
+                setIsClearingSingleScore(true);
+                const target = scoreToClear;
+                const result = await dbService.clearMatchScore(target.id);
+                setIsClearingSingleScore(false);
+                setScoreToClear(null);
+                setAlertMessage(
+                  result.error
+                    ? `Nilai lokal dihapus, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Hasil penilaian Partai #${target.match_number} (${target.athlete?.name || ''}) berhasil dihapus dan siap dinilai ulang.`
+                );
+              }}
+              className="text-xs font-bold border-amber-400 text-amber-900 hover:bg-amber-50 cursor-pointer"
+            >
+              Reset Skor Saja
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={isClearingSingleScore}
+              disabled={isClearingSingleScore}
+              onClick={async () => {
+                if (!scoreToClear) return;
+                setIsClearingSingleScore(true);
+                const target = scoreToClear;
+                const result = await dbService.deleteMatch(target.id);
+                setIsClearingSingleScore(false);
+                setScoreToClear(null);
+                setAlertMessage(
+                  result.error
+                    ? `Partai lokal dihapus, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Data Partai #${target.match_number} (${target.athlete?.name || ''}) beserta nilainya berhasil dihapus.`
+                );
+              }}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Hapus Partai & Nilai
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Konfirmasi Hapus Semua Hasil Penilaian (Reset Skor) */}
+      <Dialog open={clearScoresOpen} onOpenChange={(open) => { if (!open && !isClearingScores) setClearScoresOpen(false); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base text-red-800 flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-red-600" />
+              Hapus Semua Data Hasil Penilaian?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-gray-600 pt-1">
+              Semua nilai juri, skor Form 1 &amp; Form 2, dan skor akhir pada seluruh partai ({matches.length} partai) akan dihapus secara permanen dari Firebase. Data atlet, wasit, user, dan jadwal partai tetap dipertahankan.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex-col sm:flex-row gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isClearingScores}
+              onClick={() => setClearScoresOpen(false)}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isClearingScores}
+              onClick={() => {
+                setClearScoresOpen(false);
+                setClearMatchesOpen(true);
+              }}
+              className="text-xs font-bold border-red-300 text-red-700 hover:bg-red-50 cursor-pointer"
+            >
+              Hapus Partai Sekalian
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={isClearingScores}
+              disabled={isClearingScores}
+              onClick={async () => {
+                setIsClearingScores(true);
+                const result = await dbService.clearAllScores();
+                setIsClearingScores(false);
+                setClearScoresOpen(false);
+                setAlertMessage(
+                  result.error
+                    ? `Skor lokal dihapus, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Berhasil menghapus seluruh data hasil penilaian (${result.clearedCount} partai)${result.syncedToCloud ? ' dari database Firebase' : ''}.`
+                );
+              }}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Ya, Hapus Semua Skor
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Konfirmasi Hapus Semua Partai & Hasil Penilaian */}
+      <Dialog open={clearMatchesOpen} onOpenChange={(open) => { if (!open && !isClearingMatches) setClearMatchesOpen(false); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base text-red-800 flex items-center gap-2">
+              <Trash2 className="w-5 h-5 text-red-600" />
+              Hapus Semua Partai &amp; Hasil Penilaian?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-gray-600 pt-1">
+              Tindakan ini akan menghapus seluruh {matches.length} data partai beserta semua nilai juri dari database Firebase. Daftar atlet, wasit, user, dan pengaturan turnamen tetap aman.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isClearingMatches}
+              onClick={() => setClearMatchesOpen(false)}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={isClearingMatches}
+              disabled={isClearingMatches}
+              onClick={async () => {
+                setIsClearingMatches(true);
+                const result = await dbService.clearAllMatches();
+                setIsClearingMatches(false);
+                setClearMatchesOpen(false);
+                setAlertMessage(
+                  result.error
+                    ? `Data partai lokal dihapus, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Berhasil menghapus ${result.deletedCount} data partai dan seluruh hasil penilaiannya${result.syncedToCloud ? ' dari database Firebase' : ''}.`
+                );
+              }}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Ya, Hapus Semua Permanen
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Recap Modal */}
       <RecapModal 

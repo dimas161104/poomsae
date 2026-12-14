@@ -598,6 +598,7 @@ class DataService {
   private subscribers: Set<() => void> = new Set();
   private publicListenersStarted = false;
   private hasReceivedCloudAthletes = false;
+  private hasReceivedCloudMatches = false;
   private unsubscribers: Unsubscribe[] = [];
   private publicAthletesUnsub: Unsubscribe | null = null;
   private authAthletesUnsub: Unsubscribe | null = null;
@@ -813,6 +814,7 @@ class DataService {
       (snapshot) => {
         this.firestoreSyncedDocs.matches.clear();
         if (!snapshot.empty) {
+          this.hasReceivedCloudMatches = true;
           const list: Match[] = [];
           snapshot.forEach((d) => {
             this.firestoreSyncedDocs.matches.add(d.id);
@@ -820,6 +822,9 @@ class DataService {
           });
           list.sort((a, b) => a.match_number - b.match_number);
           this.matches = list;
+          this.broadcast('SYNC_STATE');
+        } else if (this.hasReceivedCloudMatches || this.firestoreSyncedDocs.settings) {
+          this.matches = [];
           this.broadcast('SYNC_STATE');
         }
       },
@@ -2464,6 +2469,264 @@ class DataService {
             // Logged via handleFirestoreError
           }
         });
+    }
+  }
+
+  // Clear scoring results for a single match (keeps the match schedule intact)
+  public async clearMatchScore(
+    matchId: string
+  ): Promise<{ ok: boolean; syncedToCloud: boolean; error?: string }> {
+    const safeId = sanitizeId(matchId, 'match');
+    const now = new Date().toISOString();
+
+    this.matches = this.matches.map((m) => {
+      if (m.id !== matchId && sanitizeId(m.id, 'match') !== safeId) return m;
+      return {
+        ...m,
+        scores: { form1_scores: {}, form2_scores: {} },
+        final_score: null,
+        form1_final_score: null,
+        form2_final_score: null,
+        speed_kick_total_points: undefined,
+        status: 'menunggu' as const,
+        is_current: false,
+        active_form: 1 as const,
+        started_at: null,
+        completed_at: null,
+        updated_at: now,
+      };
+    });
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        syncedToCloud: false,
+        error: 'Hapus data hasil penilaian di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
+      await updateDoc(doc(db, 'matches', safeId), {
+        scores: { form1_scores: {}, form2_scores: {} },
+        final_score: null,
+        form1_final_score: null,
+        form2_final_score: null,
+        speed_kick_total_points: null,
+        status: 'menunggu',
+        is_current: false,
+        active_form: 1,
+        started_at: null,
+        completed_at: null,
+        updated_at: now,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, syncedToCloud: true };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `matches/${safeId}`);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal menghapus skor pertandingan di cloud.';
+      return { ok: true, syncedToCloud: false, error: msg };
+    }
+  }
+
+  // Clear scoring results for ALL matches in tournament (resets scores to empty & status to menunggu)
+  public async clearAllScores(): Promise<{
+    ok: boolean;
+    clearedCount: number;
+    syncedToCloud: boolean;
+    error?: string;
+  }> {
+    const now = new Date().toISOString();
+    const localIds = new Set<string>(this.matches.map((m) => sanitizeId(m.id, 'match')));
+    this.firestoreSyncedDocs.matches.forEach((id) => localIds.add(id));
+    const localCount = this.matches.length;
+
+    this.matches = this.matches.map((m) => ({
+      ...m,
+      scores: { form1_scores: {}, form2_scores: {} },
+      final_score: null,
+      form1_final_score: null,
+      form2_final_score: null,
+      speed_kick_total_points: undefined,
+      status: 'menunggu' as const,
+      is_current: false,
+      active_form: 1 as const,
+      started_at: null,
+      completed_at: null,
+      updated_at: now,
+    }));
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, clearedCount: localCount, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        clearedCount: localCount,
+        syncedToCloud: false,
+        error: 'Reset hasil penilaian di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
+      const idsToReset = new Set<string>(localIds);
+      const matchesSnap = await getDocs(
+        query(
+          collection(db, 'matches'),
+          where('arena_code', 'in', ['A', 'B', 'C', 'D']),
+          limit(500)
+        )
+      );
+      matchesSnap.forEach((d) => idsToReset.add(d.id));
+
+      const allIds = Array.from(idsToReset);
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < allIds.length; i += CHUNK_SIZE) {
+        const chunk = allIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.update(doc(db, 'matches', id), {
+            scores: { form1_scores: {}, form2_scores: {} },
+            final_score: null,
+            form1_final_score: null,
+            form2_final_score: null,
+            speed_kick_total_points: null,
+            status: 'menunggu',
+            is_current: false,
+            active_form: 1,
+            started_at: null,
+            completed_at: null,
+            updated_at: now,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+
+      return {
+        ok: true,
+        clearedCount: Math.max(localCount, allIds.length),
+        syncedToCloud: true,
+      };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, 'matches');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal menghapus seluruh hasil penilaian di cloud.';
+      return { ok: true, clearedCount: localCount, syncedToCloud: false, error: msg };
+    }
+  }
+
+  // Delete a single match record completely from state & Firestore
+  public async deleteMatch(
+    matchId: string
+  ): Promise<{ ok: boolean; syncedToCloud: boolean; error?: string }> {
+    const safeId = sanitizeId(matchId, 'match');
+    this.matches = this.matches.filter(
+      (m) => m.id !== matchId && sanitizeId(m.id, 'match') !== safeId
+    );
+    this.firestoreSyncedDocs.matches.delete(safeId);
+    this.hasReceivedCloudMatches = true;
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        syncedToCloud: false,
+        error: 'Hapus data partai di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
+      await deleteDoc(doc(db, 'matches', safeId));
+      return { ok: true, syncedToCloud: true };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `matches/${safeId}`);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal menghapus data partai di cloud.';
+      return { ok: true, syncedToCloud: false, error: msg };
+    }
+  }
+
+  // Delete ALL matches and scoring results completely from state & Firestore (keeps athletes, judges, users, settings)
+  public async clearAllMatches(): Promise<{
+    ok: boolean;
+    deletedCount: number;
+    syncedToCloud: boolean;
+    error?: string;
+  }> {
+    const localIds = new Set<string>(this.matches.map((m) => sanitizeId(m.id, 'match')));
+    this.firestoreSyncedDocs.matches.forEach((id) => localIds.add(id));
+    const localCount = this.matches.length;
+
+    this.matches = [];
+    this.firestoreSyncedDocs.matches.clear();
+    this.hasReceivedCloudMatches = true;
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, deletedCount: localCount, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        deletedCount: localCount,
+        syncedToCloud: false,
+        error: 'Hapus semua partai & skor di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
+      const idsToDelete = new Set<string>(localIds);
+      const matchesSnap = await getDocs(
+        query(
+          collection(db, 'matches'),
+          where('arena_code', 'in', ['A', 'B', 'C', 'D']),
+          limit(500)
+        )
+      );
+      matchesSnap.forEach((d) => idsToDelete.add(d.id));
+
+      const allIds = Array.from(idsToDelete);
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < allIds.length; i += CHUNK_SIZE) {
+        const chunk = allIds.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.delete(doc(db, 'matches', id));
+        });
+        await batch.commit();
+      }
+
+      return {
+        ok: true,
+        deletedCount: Math.max(localCount, allIds.length),
+        syncedToCloud: true,
+      };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, 'matches');
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal menghapus data partai & penilaian di cloud.';
+      return { ok: true, deletedCount: localCount, syncedToCloud: false, error: msg };
     }
   }
 }
