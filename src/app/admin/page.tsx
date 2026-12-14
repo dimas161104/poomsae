@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
-import { useSearchParams, useRouter } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { 
   Trophy, Users, Calendar, Shield, Settings, 
@@ -36,7 +36,6 @@ import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 function AdminContent() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const { user: firebaseUser, isAdminUser, staffSession, isStaffCloudSynced, signInWithGoogle } = useFirebaseAuth();
   const [seedingCloud, setSeedingCloud] = useState(false);
   const [staffProfiles, setStaffProfiles] = useState<FirebaseStaffProfile[]>([]);
@@ -718,41 +717,6 @@ function AdminContent() {
   return (
     <AdminLayout role="admin" title="Pusat Kendali Turnamen: PBTI Poomsae & Speed Kicking">
       <div className="space-y-6">
-        {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-gray-200">
-          {[
-            { id: 'settings', label: '1. Pengaturan Sistem', icon: Settings },
-            { id: 'verifikasi', label: '2. Data & Verifikasi Atlet', icon: Shield },
-            { id: 'wasit', label: '3. Master Wasit & User', icon: Database },
-            { id: 'bracket', label: '4. Bagan, Cut-Off & Jadwal', icon: GitBranch },
-            { id: 'rekap', label: '5. Klasemen & Rekapitulasi', icon: BarChart3 },
-            { id: 'reset', label: '6. Reset Turnamen', icon: RotateCcw, danger: true },
-            { id: 'console', label: '7. Match Console', icon: Activity },
-          ].map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setActiveTab(item.id as any);
-                  const nextUrl = item.id === 'settings' ? '/admin' : `/admin?tab=${item.id}`;
-                  router.replace(nextUrl, { scroll: false });
-                }}
-                className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
-                  isActive 
-                    ? (item.danger ? 'bg-red-800 text-white shadow-sm' : 'bg-[#C8102E] text-white shadow-sm')
-                    : (item.danger ? 'bg-white text-red-600 hover:bg-red-50 border border-red-200' : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200')
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
         {/* Global Notification */}
         {alertMessage && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl flex items-center justify-between text-xs font-semibold">
