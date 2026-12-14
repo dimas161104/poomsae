@@ -71,6 +71,10 @@ function AdminContent() {
   const [isClearingScores, setIsClearingScores] = useState(false);
   const [clearMatchesOpen, setClearMatchesOpen] = useState(false);
   const [isClearingMatches, setIsClearingMatches] = useState(false);
+  const [editingJudge, setEditingJudge] = useState<Judge | null>(null);
+  const [isSavingJudge, setIsSavingJudge] = useState(false);
+  const [judgeToDelete, setJudgeToDelete] = useState<Judge | null>(null);
+  const [isDeletingJudge, setIsDeletingJudge] = useState(false);
 
   // Real-time Database State
   const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
@@ -1859,10 +1863,11 @@ function AdminContent() {
                     <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
                       <th className="py-2.5 px-3">Kode</th>
                       <th className="py-2.5 px-3">Nama Wasit</th>
-                      <th className="py-2.5 px-3">Sertifikasi & Lembaga</th>
+                      <th className="py-2.5 px-3">Sertifikasi &amp; Lembaga</th>
                       <th className="py-2.5 px-3">Arena</th>
                       <th className="py-2.5 px-3">Posisi</th>
                       <th className="py-2.5 px-3 text-center">Status</th>
+                      <th className="py-2.5 px-3 text-right">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
@@ -1870,7 +1875,7 @@ function AdminContent() {
                       <tr key={j.id} className="hover:bg-gray-50">
                         <td className="py-2.5 px-3 font-mono font-bold text-gray-900">{j.judge_code}</td>
                         <td className="py-2.5 px-3 font-bold text-gray-900">{j.name}</td>
-                        <td className="py-2.5 px-3 text-gray-600">{j.rank} • {j.organization}</td>
+                        <td className="py-2.5 px-3 text-gray-600">{j.rank || '-'} • {j.organization || '-'}</td>
                         <td className="py-2.5 px-3">Lapangan {j.assigned_arena}</td>
                         <td className="py-2.5 px-3">
                           <Badge variant={j.is_backup ? 'warning' : 'default'} className="text-[10px]">
@@ -1878,12 +1883,47 @@ function AdminContent() {
                           </Badge>
                         </td>
                         <td className="py-2.5 px-3 text-center">
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> ONLINE
-                          </span>
+                          {j.status === 'inactive' ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-gray-500 font-bold">
+                              <span className="w-1.5 h-1.5 rounded-full bg-gray-400" /> NONAKTIF
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> AKTIF
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingJudge({ ...j })}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-gray-700 hover:bg-gray-100 hover:text-gray-900 text-[11px] font-bold transition-colors cursor-pointer"
+                              title="Edit data wasit"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setJudgeToDelete(j)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
+                              title="Hapus data wasit"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
+                    {filteredJudges.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-gray-400 italic">
+                          Belum ada data wasit / juri terdaftar.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2951,6 +2991,236 @@ function AdminContent() {
               className="text-xs font-bold cursor-pointer"
             >
               Ya, Hapus Semua Permanen
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Edit Data Wasit / Juri */}
+      <Dialog
+        open={Boolean(editingJudge)}
+        onOpenChange={(open) => {
+          if (!open && !isSavingJudge) setEditingJudge(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-base text-gray-900 flex items-center gap-2">
+              <Edit className="w-4 h-4 text-[#C8102E]" />
+              Edit Data Wasit &amp; Juri
+            </DialogTitle>
+            <DialogDescription className="text-xs text-gray-600">
+              Perubahan Kode Juri, PIN, arena, posisi, atau status akan otomatis disinkronkan ke login juri di Firebase.
+            </DialogDescription>
+          </DialogHeader>
+          {editingJudge && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!editingJudge.name.trim() || !editingJudge.judge_code.trim()) return;
+                if (!editingJudge.pin || editingJudge.pin.trim().length < 4) {
+                  setAlertMessage('PIN juri minimal harus terdiri dari 4 karakter (disarankan 6 digit).');
+                  return;
+                }
+                setIsSavingJudge(true);
+                const updated: Judge = {
+                  ...editingJudge,
+                  name: editingJudge.name.trim(),
+                  judge_code: editingJudge.judge_code.trim(),
+                  pin: editingJudge.pin.trim(),
+                  rank: (editingJudge.rank || '').trim(),
+                  organization: (editingJudge.organization || '').trim(),
+                  is_backup: editingJudge.position === 'cadangan',
+                };
+                const result = await dbService.updateJudge(updated);
+                setIsSavingJudge(false);
+                setEditingJudge(null);
+                setAlertMessage(
+                  result.error
+                    ? `Data wasit diperbarui secara lokal, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Data wasit ${updated.name} (${updated.judge_code}) berhasil diperbarui${result.syncedToCloud ? ' & disinkronkan ke Firebase' : ''}.`
+                );
+              }}
+              className="space-y-3 text-xs pt-1"
+            >
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Nama Lengkap Wasit / Juri</label>
+                <Input
+                  required
+                  value={editingJudge.name}
+                  onChange={(e) => setEditingJudge({ ...editingJudge, name: e.target.value })}
+                  className="text-xs h-9"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Kode Juri</label>
+                  <Input
+                    required
+                    value={editingJudge.judge_code}
+                    onChange={(e) => setEditingJudge({ ...editingJudge, judge_code: e.target.value })}
+                    className="text-xs h-9 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">PIN 6 Digit</label>
+                  <Input
+                    required
+                    minLength={4}
+                    maxLength={6}
+                    value={editingJudge.pin}
+                    onChange={(e) => setEditingJudge({ ...editingJudge, pin: e.target.value })}
+                    className="text-xs h-9 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Sertifikasi / Tingkatan</label>
+                  <Input
+                    value={editingJudge.rank || ''}
+                    onChange={(e) => setEditingJudge({ ...editingJudge, rank: e.target.value })}
+                    placeholder="Contoh: Nasional PBTI"
+                    className="text-xs h-9"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Lembaga / Pengprov</label>
+                  <Input
+                    value={editingJudge.organization || ''}
+                    onChange={(e) => setEditingJudge({ ...editingJudge, organization: e.target.value })}
+                    placeholder="Contoh: Pengprov DKI"
+                    className="text-xs h-9"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Arena</label>
+                  <select
+                    value={activeArenas.includes(editingJudge.assigned_arena as ArenaCode) ? editingJudge.assigned_arena : activeArenas[0]}
+                    onChange={(e) => setEditingJudge({ ...editingJudge, assigned_arena: e.target.value })}
+                    className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                  >
+                    {activeArenas.map((ar) => (
+                      <option key={ar} value={ar}>Lapangan {ar}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Posisi Meja</label>
+                  <select
+                    value={editingJudge.position}
+                    onChange={(e) =>
+                      setEditingJudge({
+                        ...editingJudge,
+                        position: e.target.value as Judge['position'],
+                        is_backup: e.target.value === 'cadangan',
+                      })
+                    }
+                    className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                  >
+                    <option value="J1">Juri 1 (J1)</option>
+                    <option value="J2">Juri 2 (J2)</option>
+                    <option value="J3">Juri 3 (J3)</option>
+                    <option value="J4">Juri 4 (J4)</option>
+                    <option value="J5">Juri 5 (J5)</option>
+                    <option value="cadangan">Juri Cadangan</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Status Akun</label>
+                  <select
+                    value={editingJudge.status}
+                    onChange={(e) =>
+                      setEditingJudge({
+                        ...editingJudge,
+                        status: e.target.value as 'active' | 'inactive',
+                      })
+                    }
+                    className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                  >
+                    <option value="active">Aktif</option>
+                    <option value="inactive">Nonaktif</option>
+                  </select>
+                </div>
+              </div>
+
+              <DialogFooter className="gap-2 pt-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSavingJudge}
+                  onClick={() => setEditingJudge(null)}
+                  className="text-xs font-bold cursor-pointer"
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="submit"
+                  loading={isSavingJudge}
+                  disabled={isSavingJudge}
+                  className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] cursor-pointer"
+                >
+                  <Save className="w-4 h-4 mr-1" /> Simpan Perubahan
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Konfirmasi Hapus Wasit / Juri */}
+      <Dialog
+        open={Boolean(judgeToDelete)}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingJudge) setJudgeToDelete(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base text-red-800 flex items-center gap-2">
+              <Trash2 className="w-5 h-5 text-red-600" />
+              Hapus Data Wasit / Juri?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-gray-600 pt-1">
+              Anda yakin ingin menghapus <span className="font-bold text-gray-900">{judgeToDelete?.name}</span> ({judgeToDelete?.judge_code} • Lapangan {judgeToDelete?.assigned_arena} • {judgeToDelete?.position})? Akses login Kode &amp; PIN juri ini akan ikut dicabut dari Firebase.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeletingJudge}
+              onClick={() => setJudgeToDelete(null)}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={isDeletingJudge}
+              disabled={isDeletingJudge}
+              onClick={async () => {
+                if (!judgeToDelete) return;
+                setIsDeletingJudge(true);
+                const target = judgeToDelete;
+                const result = await dbService.deleteJudge(target.id);
+                setIsDeletingJudge(false);
+                setJudgeToDelete(null);
+                setAlertMessage(
+                  result.error
+                    ? `Data wasit dihapus secara lokal, tetapi gagal sinkron ke cloud: ${result.error}`
+                    : `Data wasit ${target.name} (${target.judge_code}) berhasil dihapus${result.syncedToCloud ? ' dari database Firebase' : ''}.`
+                );
+              }}
+              className="text-xs font-bold cursor-pointer"
+            >
+              Ya, Hapus Wasit
             </Button>
           </DialogFooter>
         </DialogContent>

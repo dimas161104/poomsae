@@ -599,6 +599,7 @@ class DataService {
   private publicListenersStarted = false;
   private hasReceivedCloudAthletes = false;
   private hasReceivedCloudMatches = false;
+  private hasReceivedCloudJudges = false;
   private unsubscribers: Unsubscribe[] = [];
   private publicAthletesUnsub: Unsubscribe | null = null;
   private authAthletesUnsub: Unsubscribe | null = null;
@@ -898,12 +899,15 @@ class DataService {
           const judgesSnap = await getDocs(judgesQuery);
           this.firestoreSyncedDocs.judges.clear();
           if (!judgesSnap.empty) {
+            this.hasReceivedCloudJudges = true;
             const list: Judge[] = [];
             judgesSnap.forEach((d) => {
               this.firestoreSyncedDocs.judges.add(d.id);
               list.push(d.data() as Judge);
             });
             this.judges = list;
+          } else if (this.hasReceivedCloudJudges || this.firestoreSyncedDocs.settings) {
+            this.judges = [];
           }
         } catch (error) {
           try {
@@ -2319,35 +2323,112 @@ class DataService {
     return [...this.judges];
   }
 
-  public updateJudge(judge: Judge) {
+  public async updateJudge(
+    judge: Judge
+  ): Promise<{ ok: boolean; syncedToCloud: boolean; error?: string }> {
     const safeId = sanitizeId(judge.id, 'judge');
-    const prevJudge = this.judges.find((j) => j.id === judge.id);
-    const normalized: Judge = { ...judge, id: safeId, updated_at: new Date().toISOString() };
-    this.judges = this.judges.map((j) => (j.id === judge.id ? normalized : j));
+    const prevJudge = this.judges.find(
+      (j) => j.id === judge.id || sanitizeId(j.id, 'judge') === safeId
+    );
+    const normalized: Judge = {
+      ...judge,
+      id: safeId,
+      is_backup: judge.position === 'cadangan',
+      updated_at: new Date().toISOString(),
+    };
+    this.judges = this.judges.map((j) =>
+      j.id === judge.id || sanitizeId(j.id, 'judge') === safeId ? normalized : j
+    );
+    this.hasReceivedCloudJudges = true;
     this.broadcast('SYNC_STATE');
 
-    if (this.canWriteToFirestore() && this.isFirebaseAdmin) {
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        syncedToCloud: false,
+        error: 'Ubah data wasit di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
       const ref = doc(db, 'judges', safeId);
-      const isCreate = !this.firestoreSyncedDocs.judges.has(safeId);
-      const writePromise = isCreate
-        ? setDoc(ref, toJudgePayload(normalized, true))
-        : updateDoc(ref, toJudgePayload(normalized, false));
-      writePromise
-        .then(() => {
-          this.firestoreSyncedDocs.judges.add(safeId);
-          void this.syncJudgeCredential(normalized, prevJudge);
-        })
-        .catch((error) => {
-          try {
-            handleFirestoreError(
-              error,
-              isCreate ? OperationType.CREATE : OperationType.UPDATE,
-              `judges/${safeId}`
-            );
-          } catch {
-            // Logged via handleFirestoreError
-          }
-        });
+      const existingSnap = await getDoc(ref);
+      const isCreate = !existingSnap.exists();
+      if (isCreate) {
+        await setDoc(ref, toJudgePayload(normalized, true));
+      } else {
+        await updateDoc(ref, toJudgePayload(normalized, false));
+      }
+      this.firestoreSyncedDocs.judges.add(safeId);
+      await this.syncJudgeCredential(normalized, prevJudge);
+      return { ok: true, syncedToCloud: true };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `judges/${safeId}`);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal memperbarui data wasit di cloud.';
+      return { ok: true, syncedToCloud: false, error: msg };
+    }
+  }
+
+  public async deleteJudge(
+    judgeId: string
+  ): Promise<{ ok: boolean; syncedToCloud: boolean; error?: string }> {
+    const safeId = sanitizeId(judgeId, 'judge');
+    const targetJudge = this.judges.find(
+      (j) => j.id === judgeId || sanitizeId(j.id, 'judge') === safeId
+    );
+
+    this.judges = this.judges.filter(
+      (j) => j.id !== judgeId && sanitizeId(j.id, 'judge') !== safeId
+    );
+    this.firestoreSyncedDocs.judges.delete(safeId);
+    this.hasReceivedCloudJudges = true;
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, syncedToCloud: false };
+    }
+    if (!this.isFirebaseAdmin) {
+      return {
+        ok: true,
+        syncedToCloud: false,
+        error: 'Hapus data wasit di cloud hanya diizinkan untuk akun Admin.',
+      };
+    }
+
+    try {
+      await deleteDoc(doc(db, 'judges', safeId));
+
+      if (targetJudge) {
+        const normalizedCode = normalizeJudgeCode(targetJudge.judge_code || 'J-001').slice(0, 64);
+        const normalizedPin = (
+          targetJudge.pin && targetJudge.pin.trim().length >= 4
+            ? targetJudge.pin.trim()
+            : '123456'
+        ).slice(0, 32);
+        const credKey = hashJudgeCredential(normalizedCode, normalizedPin);
+        try {
+          await deleteDoc(doc(db, 'judge_credentials', credKey));
+        } catch {
+          // Ignore if credential index doc did not exist
+        }
+      }
+
+      return { ok: true, syncedToCloud: true };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `judges/${safeId}`);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal menghapus data wasit di cloud.';
+      return { ok: true, syncedToCloud: false, error: msg };
     }
   }
 
