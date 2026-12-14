@@ -31,6 +31,111 @@ import { clearAllSessions, getRoleSession } from '@/lib/session';
 import { Match, TournamentSettings } from '@/types/database';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
+function PresentationSlider({
+  label,
+  value,
+  min = 0.5,
+  max = 2.0,
+  step = 0.1,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  disabled: boolean;
+  onChange: (nextValue: number) => void;
+}) {
+  const blockNativeJumpRef = useRef(false);
+
+  const clampAndRound = (raw: number) => {
+    const clamped = Math.max(min, Math.min(max, raw));
+    return Math.round(clamped * 10) / 10;
+  };
+
+  const nudge = (delta: number) => {
+    if (disabled) return;
+    onChange(clampAndRound(value + delta));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const thumbRadius = 9;
+    const usableWidth = Math.max(1, rect.width - thumbRadius * 2);
+    const ratio = (value - min) / (max - min);
+    const thumbX = rect.left + thumbRadius + ratio * usableWidth;
+    const distFromThumb = e.clientX - thumbX;
+
+    if (Math.abs(distFromThumb) > 14) {
+      e.preventDefault();
+      blockNativeJumpRef.current = true;
+      nudge(distFromThumb < 0 ? -step : step);
+      e.currentTarget.focus();
+    } else {
+      blockNativeJumpRef.current = false;
+    }
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (disabled) return;
+    if (blockNativeJumpRef.current) {
+      blockNativeJumpRef.current = false;
+      return;
+    }
+    onChange(clampAndRound(parseFloat(e.target.value)));
+  };
+
+  const resetBlock = () => {
+    blockNativeJumpRef.current = false;
+  };
+
+  return (
+    <div>
+      <div className="flex justify-between items-center text-[10px] leading-none mb-0.5">
+        <span className="font-bold text-slate-700">{label}</span>
+        <span className="font-mono tabular-nums font-black text-[#C8102E]">{value.toFixed(2)}</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          disabled={disabled || value <= min}
+          onClick={() => nudge(-step)}
+          aria-label={`Kurangi ${label} 0.1`}
+          className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-95 text-slate-700 font-black text-xs leading-none flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        >
+          -
+        </button>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          disabled={disabled}
+          onPointerDown={handlePointerDown}
+          onPointerUp={resetBlock}
+          onPointerCancel={resetBlock}
+          onChange={handleChange}
+          aria-label={label}
+          className="flex-1 h-4 accent-[#C8102E] cursor-pointer block"
+        />
+        <button
+          type="button"
+          disabled={disabled || value >= max}
+          onClick={() => nudge(step)}
+          aria-label={`Tambah ${label} 0.1`}
+          className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-95 text-slate-700 font-black text-xs leading-none flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function JudgeStationPage() {
   const router = useRouter();
   const {
@@ -55,24 +160,24 @@ export default function JudgeStationPage() {
   const prevActiveFormRef = useRef<number | undefined>(undefined);
 
   // Poomsae Scoring State (Form 1)
-  const [accuracy1, setAccuracy1] = useState<number>(3.90);
-  const [minorCount1, setMinorCount1] = useState<number>(1);
+  const [accuracy1, setAccuracy1] = useState<number>(4.00);
+  const [minorCount1, setMinorCount1] = useState<number>(0);
   const [majorCount1, setMajorCount1] = useState<number>(0);
-  const [speedPower1, setSpeedPower1] = useState<number>(1.60);
-  const [rhythmTempo1, setRhythmTempo1] = useState<number>(1.65);
-  const [expression1, setExpression1] = useState<number>(1.55);
+  const [speedPower1, setSpeedPower1] = useState<number>(2.00);
+  const [rhythmTempo1, setRhythmTempo1] = useState<number>(2.00);
+  const [expression1, setExpression1] = useState<number>(2.00);
   const [gamjeomCount1, setGamjeomCount1] = useState<number>(0);
-  const [history1, setHistory1] = useState<string[]>(['minor']);
+  const [history1, setHistory1] = useState<string[]>([]);
 
   // Poomsae Scoring State (Form 2)
-  const [accuracy2, setAccuracy2] = useState<number>(3.80);
-  const [minorCount2, setMinorCount2] = useState<number>(2);
+  const [accuracy2, setAccuracy2] = useState<number>(4.00);
+  const [minorCount2, setMinorCount2] = useState<number>(0);
   const [majorCount2, setMajorCount2] = useState<number>(0);
-  const [speedPower2, setSpeedPower2] = useState<number>(1.55);
-  const [rhythmTempo2, setRhythmTempo2] = useState<number>(1.60);
-  const [expression2, setExpression2] = useState<number>(1.50);
+  const [speedPower2, setSpeedPower2] = useState<number>(2.00);
+  const [rhythmTempo2, setRhythmTempo2] = useState<number>(2.00);
+  const [expression2, setExpression2] = useState<number>(2.00);
   const [gamjeomCount2, setGamjeomCount2] = useState<number>(0);
-  const [history2, setHistory2] = useState<string[]>(['minor', 'minor']);
+  const [history2, setHistory2] = useState<string[]>([]);
 
   // Speed Kick State
   const [bodyKicks, setBodyKicks] = useState<number>(12);
@@ -181,18 +286,18 @@ export default function JudgeStationPage() {
             setAccuracy1(4.00);
             setMinorCount1(0);
             setMajorCount1(0);
-            setSpeedPower1(1.50);
-            setRhythmTempo1(1.50);
-            setExpression1(1.50);
+            setSpeedPower1(2.00);
+            setRhythmTempo1(2.00);
+            setExpression1(2.00);
             setGamjeomCount1(0);
             setHistory1([]);
 
             setAccuracy2(4.00);
             setMinorCount2(0);
             setMajorCount2(0);
-            setSpeedPower2(1.50);
-            setRhythmTempo2(1.50);
-            setExpression2(1.50);
+            setSpeedPower2(2.00);
+            setRhythmTempo2(2.00);
+            setExpression2(2.00);
             setGamjeomCount2(0);
             setHistory2([]);
 
@@ -212,18 +317,18 @@ export default function JudgeStationPage() {
                   setAccuracy1(parsed.form1.accuracy ?? 4.00);
                   setMinorCount1(parsed.form1.minorCount ?? 0);
                   setMajorCount1(parsed.form1.majorCount ?? 0);
-                  setSpeedPower1(parsed.form1.speedPower ?? 1.50);
-                  setRhythmTempo1(parsed.form1.rhythmTempo ?? 1.50);
-                  setExpression1(parsed.form1.expression ?? 1.50);
+                  setSpeedPower1(parsed.form1.speedPower ?? 2.00);
+                  setRhythmTempo1(parsed.form1.rhythmTempo ?? 2.00);
+                  setExpression1(parsed.form1.expression ?? 2.00);
                   setGamjeomCount1(parsed.form1.gamjeomCount ?? 0);
                 }
                 if (parsed.form2) {
                   setAccuracy2(parsed.form2.accuracy ?? 4.00);
                   setMinorCount2(parsed.form2.minorCount ?? 0);
                   setMajorCount2(parsed.form2.majorCount ?? 0);
-                  setSpeedPower2(parsed.form2.speedPower ?? 1.50);
-                  setRhythmTempo2(parsed.form2.rhythmTempo ?? 1.50);
-                  setExpression2(parsed.form2.expression ?? 1.50);
+                  setSpeedPower2(parsed.form2.speedPower ?? 2.00);
+                  setRhythmTempo2(parsed.form2.rhythmTempo ?? 2.00);
+                  setExpression2(parsed.form2.expression ?? 2.00);
                   setGamjeomCount2(parsed.form2.gamjeomCount ?? 0);
                   setHasEvaluatedForm2(Boolean(parsed.hasEvaluatedForm2));
                 }
@@ -906,13 +1011,13 @@ export default function JudgeStationPage() {
                     type="button"
                     disabled={isSubmitted}
                     onClick={handleMinorDeduction}
-                    className="w-full h-10 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-950 border border-red-200 flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white border border-orange-600/40 shadow-md shadow-orange-500/25 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <div className="text-left">
-                      <div className="text-[11px] font-black leading-tight">MINOR -0.10</div>
-                      <div className="text-[9px] font-semibold text-red-700/80">[1] / [Q]</div>
+                      <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MINOR -0.10</div>
+                      <div className="text-[9px] font-bold text-amber-100">[1] / [Q]</div>
                     </div>
-                    <span className="font-mono tabular-nums text-xs font-black bg-[#C8102E] text-white px-1.5 py-0.5 rounded">
+                    <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
                       {minorCount}x
                     </span>
                   </button>
@@ -921,13 +1026,13 @@ export default function JudgeStationPage() {
                     type="button"
                     disabled={isSubmitted || minorCount === 0}
                     onClick={handleCancelMinorDeduction}
-                    className="w-full h-8 px-2 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
                   >
                     <span className="text-[10px] font-black flex items-center gap-1">
                       <Undo2 className="h-3 w-3 shrink-0" />
                       <span>Batal Minor +0.10</span>
                     </span>
-                    <span className="text-[9px] font-bold text-emerald-700 hidden sm:inline">[A / Shift+1]</span>
+                    <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[A / Shift+1]</span>
                   </button>
                 </div>
 
@@ -937,13 +1042,13 @@ export default function JudgeStationPage() {
                     type="button"
                     disabled={isSubmitted}
                     onClick={handleMajorDeduction}
-                    className="w-full h-10 px-2.5 rounded-lg bg-red-100 hover:bg-red-200 text-red-950 border border-red-300 flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-700 hover:to-red-800 text-white border border-red-800/40 shadow-md shadow-rose-600/30 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <div className="text-left">
-                      <div className="text-[11px] font-black leading-tight">MAYOR -0.30</div>
-                      <div className="text-[9px] font-semibold text-red-800/80">[9] / [P]</div>
+                      <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MAYOR -0.30</div>
+                      <div className="text-[9px] font-bold text-rose-100">[9] / [P]</div>
                     </div>
-                    <span className="font-mono tabular-nums text-xs font-black bg-[#9B0C23] text-white px-1.5 py-0.5 rounded">
+                    <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
                       {majorCount}x
                     </span>
                   </button>
@@ -952,13 +1057,13 @@ export default function JudgeStationPage() {
                     type="button"
                     disabled={isSubmitted || majorCount === 0}
                     onClick={handleCancelMajorDeduction}
-                    className="w-full h-8 px-2 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
                   >
                     <span className="text-[10px] font-black flex items-center gap-1">
                       <Undo2 className="h-3 w-3 shrink-0" />
                       <span>Batal Mayor +0.30</span>
                     </span>
-                    <span className="text-[9px] font-bold text-emerald-700 hidden sm:inline">[S / Shift+9]</span>
+                    <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[S / Shift+9]</span>
                   </button>
                 </div>
               </div>
@@ -976,56 +1081,26 @@ export default function JudgeStationPage() {
               </div>
 
               <div className="space-y-1">
-                <div>
-                  <div className="flex justify-between items-center text-[10px] leading-none mb-0.5">
-                    <span className="font-bold text-slate-700">Kecepatan &amp; Kekuatan</span>
-                    <span className="font-mono tabular-nums font-black text-[#C8102E]">{speedPower.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.50}
-                    max={2.00}
-                    step={0.05}
-                    value={speedPower}
-                    disabled={isSubmitted}
-                    onChange={(e) => setSpeedPower(parseFloat(e.target.value))}
-                    className="w-full h-3.5 accent-[#C8102E] cursor-pointer block"
-                  />
-                </div>
+                <PresentationSlider
+                  label="Kecepatan & Kekuatan"
+                  value={speedPower}
+                  disabled={isSubmitted}
+                  onChange={setSpeedPower}
+                />
 
-                <div>
-                  <div className="flex justify-between items-center text-[10px] leading-none mb-0.5">
-                    <span className="font-bold text-slate-700">Ritme &amp; Tempo</span>
-                    <span className="font-mono tabular-nums font-black text-[#C8102E]">{rhythmTempo.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.50}
-                    max={2.00}
-                    step={0.05}
-                    value={rhythmTempo}
-                    disabled={isSubmitted}
-                    onChange={(e) => setRhythmTempo(parseFloat(e.target.value))}
-                    className="w-full h-3.5 accent-[#C8102E] cursor-pointer block"
-                  />
-                </div>
+                <PresentationSlider
+                  label="Ritme & Tempo"
+                  value={rhythmTempo}
+                  disabled={isSubmitted}
+                  onChange={setRhythmTempo}
+                />
 
-                <div>
-                  <div className="flex justify-between items-center text-[10px] leading-none mb-0.5">
-                    <span className="font-bold text-slate-700">Ekspresi &amp; Energi</span>
-                    <span className="font-mono tabular-nums font-black text-[#C8102E]">{expression.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.50}
-                    max={2.00}
-                    step={0.05}
-                    value={expression}
-                    disabled={isSubmitted}
-                    onChange={(e) => setExpression(parseFloat(e.target.value))}
-                    className="w-full h-3.5 accent-[#C8102E] cursor-pointer block"
-                  />
-                </div>
+                <PresentationSlider
+                  label="Ekspresi & Energi"
+                  value={expression}
+                  disabled={isSubmitted}
+                  onChange={setExpression}
+                />
               </div>
             </div>
 
@@ -1045,16 +1120,16 @@ export default function JudgeStationPage() {
                   type="button"
                   disabled={isSubmitted}
                   onClick={handleGamjeom}
-                  className="w-full h-10 px-2 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed"
+                  className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-purple-700 to-fuchsia-700 hover:from-purple-800 hover:to-fuchsia-800 text-white border border-purple-800/40 shadow-md shadow-purple-600/30 font-black text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <AlertTriangle className="h-4 w-4 text-yellow-300 shrink-0" />
                   <span>+ Gamjeom (-0.30)</span>
                 </button>
                 <button
                   type="button"
                   disabled={isSubmitted || gamjeomCount === 0}
                   onClick={handleResetGamjeom}
-                  className="w-full h-7 rounded-md text-[10px] font-bold text-slate-500 hover:text-red-700 hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="w-full h-8 rounded-md text-[10px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                 >
                   Reset ({gamjeomCount}x)
                 </button>
