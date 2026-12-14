@@ -7,6 +7,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Match, TournamentSettings } from '@/types/database';
+import { getActiveArenaCodes } from '@/lib/utils';
 import { exportMatchesToCSV, printRecapSheet } from '@/lib/export-utils';
 import { FileSpreadsheet, Printer, Search, Trophy, Filter, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -25,7 +26,8 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
 
   const filteredMatches = matches.filter(m => {
     if (selectedArena !== 'ALL' && m.arena_code !== selectedArena) return false;
-    if (selectedCategory !== 'ALL' && m.category_type !== selectedCategory) return false;
+    if (selectedCategory === 'poomsae' && m.category_type === 'speed_kick') return false;
+    if (selectedCategory === 'speed_kick' && m.category_type !== 'speed_kick') return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const name1 = m.athlete?.name?.toLowerCase() || '';
@@ -101,7 +103,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
           <div className="flex items-center gap-1.5">
             <span className="text-xs font-bold text-gray-500 whitespace-nowrap">Arena:</span>
             <div className="flex gap-1">
-              {['ALL', 'A', 'B', 'C'].map(code => (
+              {(['ALL', ...getActiveArenaCodes(settings.arena_count)] as string[]).map(code => (
                 <button
                   key={code}
                   onClick={() => setSelectedArena(code)}
@@ -116,18 +118,17 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="text-xs font-bold text-gray-500 whitespace-nowrap">Kategori:</span>
+            <span className="text-xs font-bold text-gray-500 whitespace-nowrap">Cabang:</span>
             <div className="flex gap-1">
               {[
                 { id: 'ALL', label: 'Semua' },
-                { id: 'prestasi', label: 'Prestasi' },
-                { id: 'festival', label: 'Festival' },
-                { id: 'speed_kick', label: 'Speed Kick' }
+                { id: 'poomsae', label: 'Poomsae' },
+                { id: 'speed_kick', label: 'Speed Kicking' }
               ].map(cat => (
                 <button
                   key={cat.id}
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     selectedCategory === cat.id ? 'bg-[#C8102E] text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
                   }`}
                 >

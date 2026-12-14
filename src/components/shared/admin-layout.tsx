@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { 
   Trophy, LayoutDashboard, Monitor, Gamepad2, 
@@ -11,6 +11,8 @@ import {
   ChevronRight, Users, PlaySquare, Home, ArrowLeft, Menu, X
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { clearAllSessions } from '@/lib/session';
+import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 interface MenuItem {
   href: string;
@@ -19,8 +21,7 @@ interface MenuItem {
 }
 
 const adminMenuItems: MenuItem[] = [
-  { href: '/admin', label: 'Match Console', icon: LayoutDashboard },
-  { href: '/admin?tab=settings', label: 'Pengaturan Sistem', icon: Settings },
+  { href: '/admin', label: 'Pengaturan Sistem', icon: Settings },
   { href: '/admin?tab=verifikasi', label: 'Verifikasi Atlet', icon: Shield },
   { href: '/admin?tab=wasit', label: 'Database Wasit & User', icon: Database },
   { href: '/admin?tab=bracket', label: 'Bagan & Cut-Off', icon: GitBranch },
@@ -28,6 +29,7 @@ const adminMenuItems: MenuItem[] = [
   { href: '/media', label: 'Layar Proyektor Media', icon: Monitor },
   { href: '/monitor', label: 'Klasemen Publik', icon: Trophy },
   { href: '/admin?tab=reset', label: 'Reset Turnamen', icon: RotateCcw },
+  { href: '/admin?tab=console', label: 'Match Console', icon: LayoutDashboard },
 ];
 
 const juriMenuItems: MenuItem[] = [
@@ -36,7 +38,7 @@ const juriMenuItems: MenuItem[] = [
 
 const operatorMenuItems: MenuItem[] = [
   { href: '/operator', label: 'Konsol Operator', icon: PlaySquare },
-  { href: '/admin', label: 'Match Console', icon: LayoutDashboard },
+  { href: '/admin?tab=console', label: 'Match Console', icon: LayoutDashboard },
 ];
 
 export function AdminSidebar({ 
@@ -50,15 +52,13 @@ export function AdminSidebar({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { signOutFirebase } = useFirebaseAuth();
   const [collapsed, setCollapsed] = useState(false);
   const menuItems = role === 'juri' ? juriMenuItems : (role === 'operator' ? operatorMenuItems : adminMenuItems);
 
-  const handleLogout = () => {
-    document.cookie = 'admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'judge_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'operator_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'monitor_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'user_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  const handleLogout = async () => {
+    clearAllSessions();
+    await signOutFirebase();
     router.push('/login');
   };
 
@@ -105,29 +105,14 @@ export function AdminSidebar({
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 py-4 px-3 space-y-1.5 overflow-y-auto">
-          {menuItems.map((item) => {
-            const isActive = pathname === item.href || (item.href === '/admin' && pathname === '/admin');
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={onCloseMobile}
-                className={cn(
-                  'flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all',
-                  isActive
-                    ? 'bg-[#C8102E] text-white shadow-md'
-                    : 'text-gray-700 hover:bg-gray-100 hover:text-gray-900'
-                )}
-                title={collapsed ? item.label : undefined}
-              >
-                <Icon className="h-4 w-4 flex-shrink-0" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
-              </Link>
-            );
-          })}
-        </nav>
+        <Suspense fallback={<nav className="flex-1 py-4 px-3 space-y-1.5 overflow-y-auto" />}>
+          <SidebarNav
+            menuItems={menuItems}
+            pathname={pathname}
+            collapsed={collapsed}
+            onCloseMobile={onCloseMobile}
+          />
+        </Suspense>
 
         {/* Bottom Actions */}
         <div className="p-3 border-t border-gray-100 space-y-1 bg-gray-50/60">
@@ -176,6 +161,53 @@ export function AdminSidebar({
   );
 }
 
+function SidebarNav({
+  menuItems,
+  pathname,
+  collapsed,
+  onCloseMobile,
+}: {
+  menuItems: MenuItem[];
+  pathname: string;
+  collapsed: boolean;
+  onCloseMobile?: () => void;
+}) {
+  const searchParams = useSearchParams();
+  const currentTab = searchParams.get('tab');
+
+  return (
+    <nav className="flex-1 py-4 px-3 space-y-1.5 overflow-y-auto">
+      {menuItems.map((item) => {
+        const [itemPath, itemQuery] = item.href.split('?');
+        const itemTab = itemQuery ? new URLSearchParams(itemQuery).get('tab') : null;
+        const normalizedCurrentTab = currentTab === 'klasemen' ? 'rekap' : currentTab;
+        const isActive = itemTab
+          ? pathname === itemPath && normalizedCurrentTab === itemTab
+          : pathname === itemPath && (!normalizedCurrentTab || (itemPath === '/admin' && normalizedCurrentTab === 'settings'));
+        const Icon = item.icon;
+
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            onClick={onCloseMobile}
+            className={cn(
+              'flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all',
+              isActive
+                ? 'bg-[#C8102E] text-white shadow-md'
+                : 'text-gray-700 hover:bg-gray-100 hover:text-gray-900'
+            )}
+            title={collapsed ? item.label : undefined}
+          >
+            <Icon className="h-4 w-4 flex-shrink-0" />
+            {!collapsed && <span className="truncate">{item.label}</span>}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function AdminTopbar({ 
   title, 
   onToggleMobileMenu 
@@ -184,13 +216,11 @@ export function AdminTopbar({
   onToggleMobileMenu?: () => void; 
 }) {
   const router = useRouter();
+  const { signOutFirebase } = useFirebaseAuth();
 
   const handleLogout = async () => {
-    document.cookie = 'admin_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'judge_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'operator_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'monitor_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'user_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+    clearAllSessions();
+    await signOutFirebase();
     router.push('/login');
   };
 

@@ -1,0 +1,418 @@
+{
+  "entities": {
+    "TournamentSettings": {
+      "title": "TournamentSettings",
+      "description": "Global tournament configuration, arena layout, and WT Poomsae / Speed Kicking scoring rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "arena_count": { "type": "integer" },
+        "arena_names": { "type": "array" },
+        "judges_per_session": { "type": "integer" },
+        "has_backup_judge": { "type": "boolean" },
+        "forms_count": { "type": "integer" },
+        "speed_kick_body_point": { "type": "number" },
+        "speed_kick_head_point": { "type": "number" },
+        "speed_kick_spin_head_point": { "type": "number" },
+        "minor_deduction": { "type": "number" },
+        "major_deduction": { "type": "number" },
+        "gamjeom_penalty": { "type": "number" },
+        "accuracy_base": { "type": "number" },
+        "presentation_max": { "type": "number" },
+        "presentation_component_min": { "type": "number" },
+        "presentation_component_max": { "type": "number" },
+        "presentation_step": { "type": "number" },
+        "cutoff_high_low": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 200 },
+        "start_date": { "type": "string", "maxLength": 32 },
+        "end_date": { "type": "string", "maxLength": 32 },
+        "organizer": { "type": "string", "maxLength": 200 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "arena_count",
+        "arena_names",
+        "judges_per_session",
+        "has_backup_judge",
+        "forms_count",
+        "speed_kick_body_point",
+        "speed_kick_head_point",
+        "speed_kick_spin_head_point",
+        "minor_deduction",
+        "major_deduction",
+        "gamjeom_penalty",
+        "accuracy_base",
+        "presentation_max",
+        "presentation_component_min",
+        "presentation_component_max",
+        "presentation_step",
+        "cutoff_high_low",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized super-admin UID record used for Firestore RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "StaffProfile": {
+      "title": "StaffProfile",
+      "description": "Private Firebase Auth user profile storing PII and server-enforced RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["viewer", "media", "juri", "operator", "admin"] },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "Athlete": {
+      "title": "Athlete",
+      "description": "Competition athlete or pair registration record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "athlete2_name": { "type": "string", "maxLength": 120 },
+        "initials": { "type": "string", "maxLength": 16 },
+        "category_id": { "type": "string", "maxLength": 64 },
+        "category_name": { "type": "string", "maxLength": 160 },
+        "category_type": { "type": "string", "enum": ["prestasi", "festival", "speed_kick"] },
+        "level": { "type": "string", "enum": ["pemula", "prestasi"] },
+        "participation_type": { "type": "string", "enum": ["individu", "pair"] },
+        "contingent": { "type": "string", "maxLength": 160 },
+        "province": { "type": "string", "maxLength": 100 },
+        "age_group": { "type": "string", "maxLength": 64 },
+        "gender": { "type": "string", "enum": ["Putra", "Putri", "Campuran"] },
+        "dan_level": { "type": "string", "maxLength": 64 },
+        "youtube_url": { "type": "string", "maxLength": 300 },
+        "youtube_url_2": { "type": "string", "maxLength": 300 },
+        "verification_status": { "type": "string", "enum": ["menunggu", "terverifikasi", "ditolak"] },
+        "verification_notes": { "type": "string", "maxLength": 300 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "category_type",
+        "level",
+        "participation_type",
+        "verification_status",
+        "created_at",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Judge": {
+      "title": "Judge",
+      "description": "Restricted tournament judge directory including seat assignment and access PIN.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "judge_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "pin": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "rank": { "type": "string", "maxLength": 120 },
+        "organization": { "type": "string", "maxLength": 160 },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "position": { "type": "string", "enum": ["J1", "J2", "J3", "J4", "J5", "cadangan"] },
+        "is_backup": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "is_online": { "type": "boolean" },
+        "last_ping": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "judge_code",
+        "pin",
+        "assigned_arena",
+        "position",
+        "is_backup",
+        "status",
+        "is_online",
+        "created_at",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MasterUser": {
+      "title": "MasterUser",
+      "description": "Restricted admin/operator/media staff master directory containing email and PIN PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 64 },
+        "pin": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["admin", "operator", "juri", "media"] },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "role",
+        "status",
+        "created_at",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Match": {
+      "title": "Match",
+      "description": "Live arena match entry with judge scores and computed WT final score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "match_number": { "type": "integer" },
+        "arena_code": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "athlete_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "athlete": { "type": "object" },
+        "category_name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category_type": { "type": "string", "enum": ["prestasi", "festival", "speed_kick"] },
+        "level": { "type": "string", "enum": ["pemula", "prestasi"] },
+        "participation_type": { "type": "string", "enum": ["individu", "pair"] },
+        "round": { "type": "string", "enum": ["penyisihan", "final", "grup"] },
+        "group_name": { "type": "string", "maxLength": 120 },
+        "forms_count": { "type": "integer" },
+        "poomsae_1": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "poomsae_2": { "type": "string", "maxLength": 120 },
+        "active_form": { "type": "integer" },
+        "status": { "type": "string", "enum": ["menunggu", "aktif", "selesai", "dibatalkan"] },
+        "is_current": { "type": "boolean" },
+        "operator_notes": { "type": "string", "maxLength": 300 },
+        "scores": { "type": "object" },
+        "final_score": { "type": "number" },
+        "form1_final_score": { "type": "number" },
+        "form2_final_score": { "type": "number" },
+        "speed_kick_total_points": { "type": "number" },
+        "started_at": { "type": "string", "maxLength": 64 },
+        "completed_at": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "match_number",
+        "arena_code",
+        "athlete_id",
+        "category_name",
+        "category_type",
+        "level",
+        "participation_type",
+        "round",
+        "forms_count",
+        "poomsae_1",
+        "active_form",
+        "status",
+        "is_current",
+        "created_at",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JudgeCredential": {
+      "title": "JudgeCredential",
+      "description": "Non-enumerable SHA-256 credential lookup record written only by Admin for Judge Code + PIN login (stores no raw PIN or PII).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judge_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judge_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "position": { "type": "string", "enum": ["J1", "J2", "J3", "J4", "J5", "cadangan"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "judge_id",
+        "judge_code",
+        "name",
+        "assigned_arena",
+        "position",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JudgeSession": {
+      "title": "JudgeSession",
+      "description": "Active Firebase Auth session (including Anonymous Auth) bound to a verified JudgeCredential for real-time score submission.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cred_key": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judge_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "judge_code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "judge_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "position": { "type": "string", "enum": ["J1", "J2", "J3", "J4", "J5", "cadangan"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "cred_key",
+        "judge_id",
+        "judge_code",
+        "judge_name",
+        "arena",
+        "position",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffCredential": {
+      "title": "StaffCredential",
+      "description": "Non-enumerable SHA-256 credential lookup record written only by Admin for Admin/Operator Username/Email + PIN login (stores no raw PIN).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "identifier": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "operator"] },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "identifier",
+        "name",
+        "role",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffSession": {
+      "title": "StaffSession",
+      "description": "Active Firebase Auth session (including Anonymous Auth) bound to a verified StaffCredential for Admin or Operator multi-device cloud access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cred_key": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "identifier": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "operator"] },
+        "assigned_arena": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "cred_key",
+        "user_id",
+        "identifier",
+        "name",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectionTest": {
+      "title": "ConnectionTest",
+      "description": "Diagnostic connectivity record created by admin on /tes-firebase.",
+      "type": "object",
+      "properties": {
+        "pesan": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "waktu": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pesan", "createdBy", "waktu"]
+    }
+  },
+  "firestore": {
+    "/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/TournamentSettings" },
+      "description": "Singleton tournament configuration stored at /tournaments/settings."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin UID registry for role verification."
+    },
+    "/staff/{userId}": {
+      "schema": { "$ref": "#/entities/StaffProfile" },
+      "description": "Private authenticated user profiles with RBAC role assignment."
+    },
+    "/athletes/{athleteId}": {
+      "schema": { "$ref": "#/entities/Athlete" },
+      "description": "Registered tournament athletes and pairs."
+    },
+    "/judges/{judgeId}": {
+      "schema": { "$ref": "#/entities/Judge" },
+      "description": "Official judges roster with seat assignment and private access PINs."
+    },
+    "/judge_credentials/{credKey}": {
+      "schema": { "$ref": "#/entities/JudgeCredential" },
+      "description": "Admin-managed non-enumerable SHA-256 credential index for Judge Code + PIN login."
+    },
+    "/judge_sessions/{sessionUid}": {
+      "schema": { "$ref": "#/entities/JudgeSession" },
+      "description": "Server-verified active judge scoring sessions bound to Firebase Auth UIDs."
+    },
+    "/staff_credentials/{credKey}": {
+      "schema": { "$ref": "#/entities/StaffCredential" },
+      "description": "Admin-managed non-enumerable SHA-256 credential index for Admin & Operator Username/Email + PIN login."
+    },
+    "/staff_sessions/{sessionUid}": {
+      "schema": { "$ref": "#/entities/StaffSession" },
+      "description": "Server-verified active Admin & Operator sessions bound to Firebase Auth UIDs."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/MasterUser" },
+      "description": "Admin-managed master directory of arena operators and media accounts."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/Match" },
+      "description": "Live arena matches, judge scores, and final WT standings."
+    },
+    "/tes/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionTest" },
+      "description": "Admin-only Firestore write/read diagnostic collection."
+    }
+  }
+}

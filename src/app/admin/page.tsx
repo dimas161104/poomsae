@@ -18,33 +18,54 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
 import { TournamentSettings, Athlete, Judge, Category, User, Match, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
-import { formatScore, getYouTubeEmbedUrl } from '@/lib/utils';
-import { dbService } from '@/lib/db-service';
-import { processCutoffAndGenerateFinals, groupPemulaAthletes, determinePemulaMedal } from '@/lib/bracket-logic';
+import { formatScore, getYouTubeEmbedUrl, getActiveArenaCodes, buildArenaNames, type ArenaCode } from '@/lib/utils';
+import { dbService, type FirebaseStaffProfile } from '@/lib/db-service';
+import {
+  processCutoffAndGenerateFinals,
+  processCutoffByPrestasiClass,
+  groupPrestasiAthletes,
+  groupPemulaAthletes,
+  determinePemulaMedal,
+  type PrestasiBracketClass,
+  type PoomsaeStyle,
+  type PoomsaeTypeLabel,
+} from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { ImportAthletesModal } from '@/components/shared/import-athletes';
+import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 function AdminContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { user: firebaseUser, isAdminUser, staffSession, isStaffCloudSynced, signInWithGoogle } = useFirebaseAuth();
+  const [seedingCloud, setSeedingCloud] = useState(false);
+  const [staffProfiles, setStaffProfiles] = useState<FirebaseStaffProfile[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [savingStaffUid, setSavingStaffUid] = useState<string | null>(null);
   const tabParam = searchParams.get('tab');
 
   const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'verifikasi' | 'wasit' | 'bracket' | 'rekap' | 'reset'>(
-    tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'console'
+    tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings'
   );
 
   useEffect(() => {
-    if (tabParam) {
-      setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any));
-    }
+    setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings');
   }, [tabParam]);
 
   const [pemulaGroups, setPemulaGroups] = useState<{ groupName: string; athletes: Athlete[] }[]>([]);
-  const [selectedQueueArena, setSelectedQueueArena] = useState<Record<string, 'A' | 'B' | 'C'>>({});
+  const [selectedQueueArena, setSelectedQueueArena] = useState<Record<string, ArenaCode>>({});
+  const [prestasiAgeFilter, setPrestasiAgeFilter] = useState<string>('ALL');
+  const [prestasiGenderFilter, setPrestasiGenderFilter] = useState<'ALL' | 'Putra' | 'Putri' | 'Campuran'>('ALL');
+  const [prestasiTypeFilter, setPrestasiTypeFilter] = useState<'ALL' | PoomsaeTypeLabel>('ALL');
+  const [selectedPrestasiArena, setSelectedPrestasiArena] = useState<Record<string, ArenaCode>>({});
 
   const [alertMessage, setAlertMessage] = useState('');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [athleteToDelete, setAthleteToDelete] = useState<Athlete | null>(null);
+  const [isDeletingAthlete, setIsDeletingAthlete] = useState(false);
+  const [clearAthletesOpen, setClearAthletesOpen] = useState(false);
+  const [isClearingAthletes, setIsClearingAthletes] = useState(false);
 
   // Real-time Database State
   const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
@@ -56,7 +77,10 @@ function AdminContent() {
   // Subscribe to dbService
   useEffect(() => {
     const handleSync = () => {
-      setSettings(dbService.getSettings());
+      const latestSettings = dbService.getSettings();
+      setSettings(latestSettings);
+      const validArenas = getActiveArenaCodes(latestSettings.arena_count);
+      setSelectedArenaConsole((prev) => (validArenas.includes(prev) ? prev : validArenas[0]));
       setAthletes(dbService.getAthletes());
       setJudges(dbService.getJudges());
       setUsers(dbService.getUsers());
@@ -68,23 +92,88 @@ function AdminContent() {
     return () => unsub();
   }, []);
 
+  const loadFirebaseStaff = async () => {
+    if (!isAdminUser) return;
+    setLoadingStaff(true);
+    try {
+      const list = await dbService.getFirebaseStaffProfiles();
+      setStaffProfiles(list);
+    } catch (err) {
+      setAlertMessage(`Gagal memuat daftar akun Google: ${(err as Error).message}`);
+    } finally {
+      setLoadingStaff(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'wasit' || !isAdminUser || !isStaffCloudSynced) return;
+    let active = true;
+    dbService
+      .getFirebaseStaffProfiles()
+      .then((list) => {
+        if (active) setStaffProfiles(list);
+      })
+      .catch((err) => {
+        if (active) setAlertMessage(`Gagal memuat daftar akun Google: ${(err as Error).message}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, isAdminUser, firebaseUser?.uid, isStaffCloudSynced]);
+
+  const handleUpdateStaffRole = async (
+    profile: FirebaseStaffProfile,
+    nextRole: FirebaseStaffProfile['role'],
+    nextArena: string | null
+  ) => {
+    setSavingStaffUid(profile.uid);
+    try {
+      await dbService.updateFirebaseStaffRole(
+        profile.uid,
+        profile.email,
+        profile.displayName,
+        nextRole,
+        nextArena
+      );
+      setStaffProfiles((prev) =>
+        prev.map((p) =>
+          p.uid === profile.uid ? { ...p, role: nextRole, assigned_arena: nextArena } : p
+        )
+      );
+      setAlertMessage(`Peran akun Google "${profile.email}" berhasil diubah menjadi ${nextRole.toUpperCase()}.`);
+    } catch (err) {
+      setAlertMessage(`Gagal mengubah peran akun: ${(err as Error).message}`);
+    } finally {
+      setSavingStaffUid(null);
+    }
+  };
+
   // Form states
   const [searchAthlete, setSearchAthlete] = useState('');
+  const [athleteBranchFilter, setAthleteBranchFilter] = useState<'all' | 'poomsae' | 'speed_kick'>('all');
   const [searchJudge, setSearchJudge] = useState('');
-  const [selectedArenaConsole, setSelectedArenaConsole] = useState<'A' | 'B' | 'C'>('A');
+  const [syncingJudgeCreds, setSyncingJudgeCreds] = useState(false);
+  const [syncingStaffCreds, setSyncingStaffCreds] = useState(false);
+  const [editingUserPinId, setEditingUserPinId] = useState<string | null>(null);
+  const [editingUserPinValue, setEditingUserPinValue] = useState('');
+  const [selectedArenaConsole, setSelectedArenaConsole] = useState<ArenaCode>('A');
+  const activeArenas = getActiveArenaCodes(settings.arena_count);
 
-  // New Athlete state
+  // New Athlete state (Cabang Lomba: Poomsae / Speed Kicking)
   const [newAthlete, setNewAthlete] = useState({
     name: '',
     athlete2_name: '',
-    category_type: 'prestasi' as CategoryType,
+    branch: 'poomsae' as 'poomsae' | 'speed_kick',
+    poomsae_style: 'Recognized' as PoomsaeStyle,
     level: 'prestasi' as AthleteLevel,
     participation_type: 'individu' as ParticipationType,
+    age_group: 'Senior',
     contingent: '',
     province: 'DKI Jakarta',
     gender: 'Putra' as 'Putra' | 'Putri' | 'Campuran',
     dan_level: 'Dan I',
     youtube_url: '',
+    youtube_url_2: '',
   });
 
   // New Judge state
@@ -127,53 +216,115 @@ function AdminContent() {
     setAlertMessage(`Status atlet "${ath.name}" berhasil diubah menjadi ${status.toUpperCase()}`);
   };
 
-  const handleUpdateYouTubeUrl = (id: string, url: string) => {
+  const handleUpdateYouTubeUrl = (id: string, url: string, slot: 1 | 2 = 1) => {
     const ath = athletes.find(a => a.id === id);
     if (!ath) return;
-    const updated = { ...ath, youtube_url: url };
+    const trimmed = url.trim();
+    const updated: Athlete =
+      slot === 2
+        ? { ...ath, youtube_url_2: trimmed || null }
+        : { ...ath, youtube_url: trimmed || null };
     dbService.updateAthlete(updated);
-    setAlertMessage(`Tautan YouTube atlet "${ath.name}" berhasil diperbarui!`);
+    setAlertMessage(
+      `Tautan YouTube${slot === 2 ? ' Form 2' : ''} atlet "${ath.name}" berhasil diperbarui!`
+    );
+  };
+
+  const handleConfirmDeleteAthlete = async () => {
+    if (!athleteToDelete || isDeletingAthlete) return;
+    setIsDeletingAthlete(true);
+    try {
+      const targetName = athleteToDelete.name;
+      const result = await dbService.deleteAthlete(athleteToDelete.id);
+      setAthleteToDelete(null);
+      if (result.error) {
+        setAlertMessage(`Data atlet "${targetName}" dihapus lokal (${result.error})`);
+      } else {
+        setAlertMessage(`Data atlet "${targetName}" berhasil dihapus.`);
+      }
+    } finally {
+      setIsDeletingAthlete(false);
+    }
+  };
+
+  const handleConfirmClearAllAthletes = async () => {
+    if (isClearingAthletes) return;
+    setIsClearingAthletes(true);
+    try {
+      const result = await dbService.clearAllAthletes();
+      setClearAthletesOpen(false);
+      if (result.error) {
+        setAlertMessage(`Seluruh data atlet dikosongkan secara lokal (${result.error})`);
+      } else {
+        setAlertMessage(`Seluruh data atlet (${result.deletedCount} data) berhasil dikosongkan.`);
+      }
+    } finally {
+      setIsClearingAthletes(false);
+    }
   };
 
   const handleCreateAthlete = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAthlete.name) return;
 
+    const isSpeedKick = newAthlete.branch === 'speed_kick';
+    const resolvedCategoryType: CategoryType = isSpeedKick
+      ? 'speed_kick'
+      : newAthlete.level === 'pemula'
+        ? 'festival'
+        : 'prestasi';
+    const resolvedParticipation: ParticipationType = isSpeedKick ? 'individu' : newAthlete.participation_type;
+    const resolvedGender: 'Putra' | 'Putri' | 'Campuran' =
+      isSpeedKick && newAthlete.gender === 'Campuran' ? 'Putra' : newAthlete.gender;
+    const levelLabel = newAthlete.level === 'pemula' ? 'Pemula' : 'Prestasi';
+    const resolvedCategoryName = isSpeedKick
+      ? `Speed Kicking ${newAthlete.age_group} ${resolvedGender} ${levelLabel}`
+      : `Poomsae ${newAthlete.poomsae_style} ${newAthlete.age_group} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
+
     const athlete: Athlete = {
       id: `ath-${Date.now()}`,
       name: newAthlete.name,
-      athlete2_name: newAthlete.participation_type === 'pair' ? newAthlete.athlete2_name : null,
+      athlete2_name: resolvedParticipation === 'pair' ? newAthlete.athlete2_name : null,
       initials: newAthlete.name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase(),
-      category_id: `cat-${newAthlete.category_type}`,
-      category_name: `${newAthlete.gender} ${newAthlete.category_type === 'festival' ? 'Festival' : newAthlete.category_type === 'speed_kick' ? 'Speed Kick' : 'Prestasi'} ${newAthlete.participation_type === 'pair' ? 'Pair' : 'Individu'}`,
-      category_type: newAthlete.category_type,
+      category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
+      category_name: resolvedCategoryName,
+      category_type: resolvedCategoryType,
       level: newAthlete.level,
-      participation_type: newAthlete.participation_type,
+      participation_type: resolvedParticipation,
       contingent: newAthlete.contingent || '-',
       province: newAthlete.province,
-      age_group: 'Senior',
-      gender: newAthlete.gender,
-      dan_level: newAthlete.dan_level,
-      youtube_url: newAthlete.youtube_url || null,
+      age_group: newAthlete.age_group,
+      gender: resolvedGender,
+      dan_level: newAthlete.dan_level || 'Dan I',
+      youtube_url: newAthlete.youtube_url.trim() || null,
+      youtube_url_2:
+        !isSpeedKick && newAthlete.level === 'prestasi' && newAthlete.youtube_url_2.trim()
+          ? newAthlete.youtube_url_2.trim()
+          : null,
       verification_status: 'terverifikasi',
-      verification_notes: 'Didaftarkan langsung oleh Admin',
+      verification_notes: `Didaftarkan di cabang ${isSpeedKick ? 'Speed Kicking' : `Poomsae ${newAthlete.poomsae_style}`}`,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
 
     dbService.addAthlete(athlete);
-    setAlertMessage(`Atlet "${athlete.name}" berhasil ditambahkan.`);
+    setAlertMessage(
+      `Atlet "${athlete.name}" berhasil didaftarkan di cabang ${isSpeedKick ? 'Speed Kicking' : 'Poomsae'} (${resolvedCategoryName}).`
+    );
     setNewAthlete({
       name: '',
       athlete2_name: '',
-      category_type: 'prestasi',
-      level: 'prestasi',
+      branch: newAthlete.branch,
+      poomsae_style: newAthlete.poomsae_style,
+      level: newAthlete.level,
       participation_type: 'individu',
+      age_group: newAthlete.age_group,
       contingent: '',
       province: 'DKI Jakarta',
       gender: 'Putra',
-      dan_level: 'Dan I',
+      dan_level: newAthlete.level === 'pemula' ? 'Geup 4' : 'Dan I',
       youtube_url: '',
+      youtube_url_2: '',
     });
   };
 
@@ -217,13 +368,18 @@ function AdminContent() {
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUser.name || !newUser.username) return;
+    const trimmedPin = newUser.pin.trim();
+    if ((newUser.role === 'admin' || newUser.role === 'operator') && trimmedPin.length < 4) {
+      setAlertMessage('PIN / kata sandi Admin & Operator minimal 4 karakter.');
+      return;
+    }
 
     const u: User = {
       id: `u-${Date.now()}`,
-      name: newUser.name,
-      username: newUser.username,
-      pin: newUser.pin || '1234',
-      email: newUser.email || `${newUser.username}@pbti-poomsae.id`,
+      name: newUser.name.trim(),
+      username: newUser.username.trim(),
+      pin: trimmedPin || '1234',
+      email: newUser.email.trim() || `${newUser.username.trim()}@pbti-poomsae.id`,
       role: newUser.role,
       assigned_arena: newUser.assigned_arena,
       status: 'active',
@@ -232,7 +388,9 @@ function AdminContent() {
     };
 
     dbService.addUser(u);
-    setAlertMessage(`Petugas "${u.name}" (Role: ${u.role}) berhasil ditambahkan.`);
+    setAlertMessage(
+      `Petugas "${u.name}" (${u.username}, Role: ${u.role.toUpperCase()}) berhasil ditambahkan & disinkronkan untuk auto-connect Firebase.`
+    );
     setNewUser({
       name: '',
       username: '',
@@ -246,26 +404,188 @@ function AdminContent() {
   // Settings Save
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
-    dbService.updateSettings(settingsForm);
+    const normalizedSettings: TournamentSettings = {
+      ...settingsForm,
+      arena_names: buildArenaNames(settingsForm.arena_count),
+    };
+    dbService.updateSettings(normalizedSettings);
+    const validArenas = getActiveArenaCodes(normalizedSettings.arena_count);
+    setSelectedArenaConsole((prev) => (validArenas.includes(prev) ? prev : validArenas[0]));
     setAlertMessage('Pengaturan kejuaraan berhasil disimpan dan disinkronkan ke seluruh stasiun!');
   };
 
-  // Cut-off & Bracket Generation
+  // Cut-off & Bracket Generation (diproses per kelas Prestasi: Usia • Gender • Tipe Poomsae)
   const handleRunCutoff = () => {
     const arenaMatches = matches.filter(m => m.arena_code === selectedArenaConsole);
-    const result = processCutoffAndGenerateFinals(arenaMatches, settings, 300);
+    const maxNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), 300);
+    const result = processCutoffByPrestasiClass(arenaMatches, settings, maxNum);
     if (result.advancedMatches.length === 0) {
-      setAlertMessage('Belum ada partai penyisihan dengan skor selesai untuk diproses cut-off.');
+      setAlertMessage('Belum ada partai penyisihan Prestasi dengan skor selesai di lapangan ini untuk diproses cut-off.');
       return;
     }
     dbService.addMatches(result.advancedMatches);
-    setAlertMessage(`Berhasil memproses Cut-Off! ${result.advancedMatches.length} atlet lolos ke babak Final dengan urutan nilai terkecil ke terbesar.`);
+    setAlertMessage(
+      `Berhasil memproses Cut-Off per kelas (${result.processedClasses.length} kelas bagan)! ${result.advancedMatches.length} atlet lolos ke babak Final dengan urutan nilai terkecil ke terbesar.`
+    );
+  };
+
+  // Run Cut-Off for a specific Prestasi Bracket Class
+  const handleRunCutoffForClass = (cls: PrestasiBracketClass) => {
+    const classAthleteIds = new Set(cls.athletes.map((a) => a.id));
+    const classPrelimMatches = matches.filter(
+      (m) =>
+        classAthleteIds.has(m.athlete_id) &&
+        m.level === 'prestasi' &&
+        m.round === 'penyisihan' &&
+        m.status === 'selesai' &&
+        (m.final_score ?? 0) > 0
+    );
+    if (classPrelimMatches.length === 0) {
+      setAlertMessage(`Belum ada partai penyisihan selesai untuk kelas "${cls.className}".`);
+      return;
+    }
+    const arena = classPrelimMatches[0].arena_code;
+    const maxNum = matches
+      .filter((m) => m.arena_code === arena)
+      .reduce((max, m) => Math.max(max, m.match_number), 300);
+    const result = processCutoffAndGenerateFinals(classPrelimMatches, settings, maxNum);
+    const taggedMatches = result.advancedMatches.map((fm) => ({
+      ...fm,
+      group_name: cls.className.slice(0, 120),
+    }));
+    dbService.addMatches(taggedMatches);
+    setAlertMessage(
+      `Cut-Off kelas "${cls.className}" selesai! ${taggedMatches.length} atlet lolos ke babak Final Lapangan ${arena}.`
+    );
+  };
+
+  // Schedule a single Prestasi Bracket Class into an Arena
+  const handleSchedulePrestasiClass = (cls: PrestasiBracketClass, targetArena: ArenaCode) => {
+    const existingAthleteIds = new Set(
+      matches
+        .filter((m) => m.level === 'prestasi' && m.round === cls.initialRound && m.group_name === cls.className.slice(0, 120))
+        .map((m) => m.athlete_id)
+    );
+    const toSchedule = cls.athletes.filter((a) => !existingAthleteIds.has(a.id));
+    if (toSchedule.length === 0) {
+      setAlertMessage(`Seluruh atlet pada kelas "${cls.className}" sudah terjadwal di babak ${cls.initialRound.toUpperCase()}.`);
+      return;
+    }
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+    const isFreestyle = cls.poomsaeStyle === 'Freestyle';
+
+    const newMatches: Match[] = toSchedule.map((ath, idx) => {
+      currentNum++;
+      return {
+        id: `match-prestasi-${Date.now()}-${idx}-${ath.id}`,
+        match_number: currentNum,
+        arena_code: targetArena,
+        athlete_id: ath.id,
+        athlete: ath,
+        category_name: (ath.category_name || cls.className).slice(0, 160),
+        category_type: 'prestasi',
+        level: 'prestasi',
+        participation_type: cls.participationType,
+        round: cls.initialRound,
+        group_name: cls.className.slice(0, 120),
+        forms_count: isFreestyle ? 1 : settings.forms_count,
+        poomsae_1: isFreestyle ? 'Freestyle Poomsae' : 'Koryo',
+        poomsae_2: isFreestyle || settings.forms_count === 1 ? undefined : 'Taegeuk 8 Jang',
+        active_form: 1,
+        status: 'menunggu',
+        is_current: false,
+        operator_notes: `Bagan Prestasi: ${cls.className}`.slice(0, 300),
+        final_score: null,
+        scores: { form1_scores: {}, form2_scores: {} },
+        started_at: null,
+        completed_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+    });
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} atlet kelas "${cls.className}" (${cls.isDirectFinal ? 'Langsung Final' : 'Penyisihan'}) ke Lapangan ${targetArena}!`
+    );
+  };
+
+  // Schedule all currently filtered Prestasi Bracket Classes into an Arena
+  const handleScheduleAllPrestasiClasses = (
+    classesToSchedule: PrestasiBracketClass[],
+    targetArena: ArenaCode
+  ) => {
+    if (classesToSchedule.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Prestasi yang dapat dijadwalkan.');
+      return;
+    }
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+    const newMatches: Match[] = [];
+
+    classesToSchedule.forEach((cls) => {
+      const classLabel = cls.className.slice(0, 120);
+      const existingIds = new Set(
+        matches
+          .filter((m) => m.level === 'prestasi' && m.round === cls.initialRound && m.group_name === classLabel)
+          .map((m) => m.athlete_id)
+      );
+      const isFreestyle = cls.poomsaeStyle === 'Freestyle';
+
+      cls.athletes.forEach((ath) => {
+        if (existingIds.has(ath.id)) return;
+        currentNum++;
+        newMatches.push({
+          id: `match-prestasi-${Date.now()}-${newMatches.length}-${ath.id}`,
+          match_number: currentNum,
+          arena_code: targetArena,
+          athlete_id: ath.id,
+          athlete: ath,
+          category_name: (ath.category_name || cls.className).slice(0, 160),
+          category_type: 'prestasi',
+          level: 'prestasi',
+          participation_type: cls.participationType,
+          round: cls.initialRound,
+          group_name: classLabel,
+          forms_count: isFreestyle ? 1 : settings.forms_count,
+          poomsae_1: isFreestyle ? 'Freestyle Poomsae' : 'Koryo',
+          poomsae_2: isFreestyle || settings.forms_count === 1 ? undefined : 'Taegeuk 8 Jang',
+          active_form: 1,
+          status: 'menunggu',
+          is_current: false,
+          operator_notes: `Bagan Prestasi: ${cls.className}`.slice(0, 300),
+          final_score: null,
+          scores: { form1_scores: {}, form2_scores: {} },
+          started_at: null,
+          completed_at: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      });
+    });
+
+    if (newMatches.length === 0) {
+      setAlertMessage('Seluruh kelas Bagan Prestasi yang tampil sudah terjadwal sebelumnya.');
+      return;
+    }
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} partai dari ${classesToSchedule.length} kelas Bagan Prestasi ke Lapangan ${targetArena}!`
+    );
   };
 
   // Queue Athlete to Arena Match
-  const handleQueueAthlete = (athlete: Athlete, arena: 'A' | 'B' | 'C') => {
+  const handleQueueAthlete = (athlete: Athlete, arena: ArenaCode) => {
     const arenaMatches = matches.filter(m => m.arena_code === arena);
-    const baseNumber = arena === 'A' ? 100 : arena === 'B' ? 200 : 300;
+    const baseNumber = arena === 'A' ? 100 : arena === 'B' ? 200 : arena === 'C' ? 300 : 400;
     const maxMatchNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
     const newMatchNum = maxMatchNum + 1;
 
@@ -312,9 +632,9 @@ function AdminContent() {
   };
 
   // Schedule all Pemula groups into Arena matches
-  const handleSchedulePemulaPools = (targetArena: 'A' | 'B' | 'C') => {
+  const handleSchedulePemulaPools = (targetArena: ArenaCode) => {
     if (pemulaGroups.length === 0) return;
-    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : 300;
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
     const arenaMatches = matches.filter(m => m.arena_code === targetArena);
     let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
 
@@ -355,15 +675,40 @@ function AdminContent() {
   };
 
   // Filtered queries
-  const filteredAthletes = athletes.filter(a => 
-    a.name.toLowerCase().includes(searchAthlete.toLowerCase()) ||
-    (a.contingent && a.contingent.toLowerCase().includes(searchAthlete.toLowerCase())) ||
-    (a.athlete2_name && a.athlete2_name.toLowerCase().includes(searchAthlete.toLowerCase()))
-  );
+  const poomsaeAthleteCount = athletes.filter(a => a.category_type !== 'speed_kick').length;
+  const speedKickAthleteCount = athletes.filter(a => a.category_type === 'speed_kick').length;
+
+  const filteredAthletes = athletes.filter(a => {
+    const isSpeedKick = a.category_type === 'speed_kick';
+    if (athleteBranchFilter === 'poomsae' && isSpeedKick) return false;
+    if (athleteBranchFilter === 'speed_kick' && !isSpeedKick) return false;
+    const q = searchAthlete.toLowerCase();
+    return (
+      a.name.toLowerCase().includes(q) ||
+      (a.contingent && a.contingent.toLowerCase().includes(q)) ||
+      (a.category_name && a.category_name.toLowerCase().includes(q)) ||
+      (a.athlete2_name && a.athlete2_name.toLowerCase().includes(q))
+    );
+  });
 
   const filteredJudges = judges.filter(j =>
     j.name.toLowerCase().includes(searchJudge.toLowerCase()) ||
     j.judge_code.toLowerCase().includes(searchJudge.toLowerCase())
+  );
+
+  // Prestasi Poomsae Brackets grouped by Kelompok Usia, Jenis Kelamin, & Tipe Poomsae
+  const prestasiClasses = groupPrestasiAthletes(athletes);
+  const availablePrestasiAges = Array.from(new Set(prestasiClasses.map((c) => c.ageGroup)));
+  const availablePrestasiTypes = Array.from(new Set(prestasiClasses.map((c) => c.poomsaeType)));
+  const filteredPrestasiClasses = prestasiClasses.filter((cls) => {
+    if (prestasiAgeFilter !== 'ALL' && cls.ageGroup !== prestasiAgeFilter) return false;
+    if (prestasiGenderFilter !== 'ALL' && cls.gender !== prestasiGenderFilter) return false;
+    if (prestasiTypeFilter !== 'ALL' && cls.poomsaeType !== prestasiTypeFilter) return false;
+    return true;
+  });
+  const totalFilteredPrestasiAthletes = filteredPrestasiClasses.reduce(
+    (sum, cls) => sum + cls.athletes.length,
+    0
   );
 
   // Active match for Match Console
@@ -376,20 +721,25 @@ function AdminContent() {
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-gray-200">
           {[
-            { id: 'console', label: '1. Match Console', icon: Activity },
-            { id: 'settings', label: '2. Pengaturan Sistem', icon: Settings },
-            { id: 'verifikasi', label: '3. Data & Verifikasi Atlet', icon: Shield },
-            { id: 'wasit', label: '4. Master Wasit & User', icon: Database },
-            { id: 'bracket', label: '5. Bagan, Cut-Off & Jadwal', icon: GitBranch },
-            { id: 'rekap', label: '6. Klasemen & Rekapitulasi', icon: BarChart3 },
-            { id: 'reset', label: '7. Reset Turnamen', icon: RotateCcw, danger: true },
+            { id: 'settings', label: '1. Pengaturan Sistem', icon: Settings },
+            { id: 'verifikasi', label: '2. Data & Verifikasi Atlet', icon: Shield },
+            { id: 'wasit', label: '3. Master Wasit & User', icon: Database },
+            { id: 'bracket', label: '4. Bagan, Cut-Off & Jadwal', icon: GitBranch },
+            { id: 'rekap', label: '5. Klasemen & Rekapitulasi', icon: BarChart3 },
+            { id: 'reset', label: '6. Reset Turnamen', icon: RotateCcw, danger: true },
+            { id: 'console', label: '7. Match Console', icon: Activity },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id as any)}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id as any);
+                  const nextUrl = item.id === 'settings' ? '/admin' : `/admin?tab=${item.id}`;
+                  router.replace(nextUrl, { scroll: false });
+                }}
                 className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
                   isActive 
                     ? (item.danger ? 'bg-red-800 text-white shadow-sm' : 'bg-[#C8102E] text-white shadow-sm')
@@ -423,7 +773,7 @@ function AdminContent() {
             <div className="bg-white p-4 rounded-2xl border border-gray-200 shadow-xs flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold text-gray-500 uppercase">Pilih Arena Pemantauan:</span>
-                {(['A', 'B', 'C'] as const).map(code => (
+                {activeArenas.map(code => (
                   <button
                     key={code}
                     onClick={() => setSelectedArenaConsole(code)}
@@ -436,7 +786,38 @@ function AdminContent() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {isStaffCloudSynced ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    loading={seedingCloud}
+                    onClick={async () => {
+                      setSeedingCloud(true);
+                      try {
+                        const count = await dbService.seedStarterDataToFirestore();
+                        setAlertMessage(`Berhasil menyinkronkan ${count} dokumen awal ke Firebase Firestore!`);
+                      } catch (err) {
+                        setAlertMessage(`Gagal sinkronisasi Firestore: ${(err as Error).message}`);
+                      } finally {
+                        setSeedingCloud(false);
+                      }
+                    }}
+                    className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                  >
+                    <Database className="w-4 h-4 text-emerald-600" />
+                    {staffSession ? `Sync Cloud (${staffSession.identifier})` : 'Sinkronkan Data ke Firestore'}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void signInWithGoogle()}
+                    className="text-xs font-bold gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-50"
+                  >
+                    <Database className="w-4 h-4 text-amber-600" /> Login Google untuk Sync Firestore
+                  </Button>
+                )}
                 <Button 
                   variant="outline" 
                   size="sm" 
@@ -492,24 +873,44 @@ function AdminContent() {
                     </div>
 
                     {/* YouTube Video Preview */}
-                    <div>
-                      <span className="text-xs font-bold text-gray-700 flex items-center gap-1.5 mb-1.5">
-                        <Video className="w-3.5 h-3.5 text-red-600" /> Video Rekaman YouTube
-                      </span>
-                      <div className="w-full h-56 bg-black rounded-xl overflow-hidden flex items-center justify-center">
-                        {currentArenaMatch.athlete?.youtube_url ? (
-                          <iframe 
-                            className="w-full h-full"
-                            src={getYouTubeEmbedUrl(currentArenaMatch.athlete.youtube_url) || ''}
-                            title="Video Atlet"
-                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
-                            allowFullScreen
-                          />
-                        ) : (
-                          <span className="text-gray-400 text-xs">Link YouTube belum tersedia</span>
-                        )}
-                      </div>
-                    </div>
+                    {(() => {
+                      const liveAth =
+                        athletes.find((a) => a.id === currentArenaMatch.athlete_id) ||
+                        currentArenaMatch.athlete;
+                      const isForm2Active =
+                        currentArenaMatch.category_type !== 'speed_kick' &&
+                        currentArenaMatch.active_form === 2;
+                      const previewUrl = isForm2Active
+                        ? liveAth?.youtube_url_2 || liveAth?.youtube_url || null
+                        : liveAth?.youtube_url || null;
+                      return (
+                        <div>
+                          <span className="text-xs font-bold text-gray-700 flex items-center gap-1.5 mb-1.5">
+                            <Video className="w-3.5 h-3.5 text-red-600" /> Video Rekaman YouTube
+                            {currentArenaMatch.category_type !== 'speed_kick' &&
+                              currentArenaMatch.forms_count === 2 && (
+                                <Badge variant="outline" className="text-[10px] ml-1">
+                                  Form {currentArenaMatch.active_form === 2 ? 2 : 1}
+                                </Badge>
+                              )}
+                          </span>
+                          <div className="w-full h-56 bg-black rounded-xl overflow-hidden flex items-center justify-center">
+                            {previewUrl ? (
+                              <iframe
+                                key={`${currentArenaMatch.id}-f${currentArenaMatch.active_form}-${previewUrl}`}
+                                className="w-full h-full"
+                                src={getYouTubeEmbedUrl(previewUrl) || ''}
+                                title="Video Atlet"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowFullScreen
+                              />
+                            ) : (
+                              <span className="text-gray-400 text-xs">Link YouTube belum tersedia</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </CardContent>
                 </Card>
 
@@ -618,9 +1019,17 @@ function AdminContent() {
                     <label className="block text-xs font-bold text-gray-700 mb-1">Jumlah Lapangan Aktif</label>
                     <select
                       value={settingsForm.arena_count}
-                      onChange={e => setSettingsForm({ ...settingsForm, arena_count: parseInt(e.target.value) })}
+                      onChange={e => {
+                        const count = parseInt(e.target.value, 10);
+                        setSettingsForm({
+                          ...settingsForm,
+                          arena_count: count,
+                          arena_names: buildArenaNames(count),
+                        });
+                      }}
                       className="w-full h-10 rounded-lg border border-gray-200 px-3 bg-white text-xs font-bold"
                     >
+                      <option value={1}>1 Lapangan (A)</option>
                       <option value={2}>2 Lapangan (A, B)</option>
                       <option value={3}>3 Lapangan (A, B, C) [Default]</option>
                       <option value={4}>4 Lapangan (A, B, C, D)</option>
@@ -681,26 +1090,66 @@ function AdminContent() {
         {/* ============================================================ */}
         {activeTab === 'verifikasi' && (
           <div className="space-y-6">
-            {/* Header Toolbar */}
+            {/* Header Toolbar + Cabang Lomba Filter */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-200">
-              <div className="relative flex-1 max-w-sm">
-                <Input
-                  icon={<Search className="w-4 h-4 text-gray-400" />}
-                  placeholder="Cari atlet, partner pair, kontingen..."
-                  value={searchAthlete}
-                  onChange={e => setSearchAthlete(e.target.value)}
-                  className="text-xs h-9"
-                />
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
+                  <Input
+                    icon={<Search className="w-4 h-4 text-gray-400" />}
+                    placeholder="Cari atlet, kelas, kontingen..."
+                    value={searchAthlete}
+                    onChange={e => setSearchAthlete(e.target.value)}
+                    className="text-xs h-9"
+                  />
+                </div>
+                <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setAthleteBranchFilter('all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      athleteBranchFilter === 'all' ? 'bg-gray-900 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Semua ({athletes.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAthleteBranchFilter('poomsae')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      athleteBranchFilter === 'poomsae' ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Poomsae ({poomsaeAthleteCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAthleteBranchFilter('speed_kick')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      athleteBranchFilter === 'speed_kick' ? 'bg-amber-600 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                    }`}
+                  >
+                    Speed Kicking ({speedKickAthleteCount})
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button 
                   variant="outline" 
                   size="sm" 
                   onClick={() => setIsImportOpen(true)}
-                  className="text-xs font-bold gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50"
+                  className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50"
                 >
-                  <Upload className="w-4 h-4 text-blue-600" /> Import Atlet dari Excel / CSV
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Import Peserta dari Excel (.xlsx)
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={athletes.length === 0 || isClearingAthletes}
+                  onClick={() => setClearAthletesOpen(true)}
+                  className="text-xs font-bold gap-1.5 border-rose-300 text-rose-700 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-45"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-600" /> Kosongkan Seluruh Data Atlet
                 </Button>
               </div>
             </div>
@@ -708,15 +1157,55 @@ function AdminContent() {
             {/* Athlete Registration Form */}
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-sm">Registrasi Atlet Baru (Individu / Pair 2 Atlet)</CardTitle>
-                <CardDescription className="text-xs">
-                  Dukung kategori Prestasi, Festival (Pemula), Speed Kicking, serta format Pair (1 tim = 2 nama atlet).
-                </CardDescription>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-sm">Pendaftaran Atlet Baru — Cabang Poomsae & Speed Kicking</CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Pilih cabang lomba yang diikuti atlet terlebih dahulu (Poomsae mendukung Individu/Pair, Speed Kicking khusus Individu).
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setNewAthlete({ ...newAthlete, branch: 'poomsae' })}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        newAthlete.branch === 'poomsae'
+                          ? 'bg-[#C8102E] text-white shadow-xs'
+                          : 'text-gray-700 hover:bg-gray-200'
+                      }`}
+                    >
+                      Cabang Poomsae
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNewAthlete({
+                          ...newAthlete,
+                          branch: 'speed_kick',
+                          participation_type: 'individu',
+                          athlete2_name: '',
+                          gender: newAthlete.gender === 'Campuran' ? 'Putra' : newAthlete.gender,
+                        })
+                      }
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                        newAthlete.branch === 'speed_kick'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-gray-700 hover:bg-gray-200'
+                      }`}
+                    >
+                      Cabang Speed Kicking
+                    </button>
+                  </div>
+                </div>
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleCreateAthlete} className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-4 gap-3 text-xs">
                   <div className="sm:col-span-2">
-                    <label className="block font-bold text-gray-700 mb-1">Nama Atlet 1</label>
+                    <label className="block font-bold text-gray-700 mb-1">
+                      {newAthlete.branch === 'poomsae' && newAthlete.participation_type === 'pair'
+                        ? 'Nama Atlet 1'
+                        : 'Nama Lengkap Atlet'}
+                    </label>
                     <Input 
                       placeholder="Contoh: Ahmad Zaki Kurniawan" 
                       value={newAthlete.name} 
@@ -727,20 +1216,69 @@ function AdminContent() {
                   </div>
 
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Partisipasi</label>
+                    <label className="block font-bold text-gray-700 mb-1">Tingkatan</label>
                     <select
-                      value={newAthlete.participation_type}
-                      onChange={e => setNewAthlete({ ...newAthlete, participation_type: e.target.value as any })}
+                      value={newAthlete.level}
+                      onChange={e => {
+                        const nextLevel = e.target.value as AthleteLevel;
+                        setNewAthlete({
+                          ...newAthlete,
+                          level: nextLevel,
+                          dan_level: nextLevel === 'pemula' ? 'Geup 4' : 'Dan I',
+                        });
+                      }}
                       className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                     >
-                      <option value="individu">Individu (1 Orang)</option>
-                      <option value="pair">Pair (Berpasangan 2 Orang)</option>
+                      <option value="prestasi">Prestasi</option>
+                      <option value="pemula">Pemula / Festival</option>
                     </select>
                   </div>
 
-                  {newAthlete.participation_type === 'pair' && (
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Format Partisipasi</label>
+                    {newAthlete.branch === 'speed_kick' ? (
+                      <div className="w-full h-9 rounded-lg border border-amber-200 bg-amber-50 px-2.5 flex items-center text-xs font-bold text-amber-800">
+                        Individu (Speed Kicking)
+                      </div>
+                    ) : (
+                      <select
+                        value={newAthlete.participation_type}
+                        onChange={e => {
+                          const nextPart = e.target.value as ParticipationType;
+                          setNewAthlete({
+                            ...newAthlete,
+                            participation_type: nextPart,
+                            athlete2_name: nextPart === 'pair' ? newAthlete.athlete2_name : '',
+                            gender: nextPart === 'individu' && newAthlete.gender === 'Campuran' ? 'Putra' : newAthlete.gender,
+                          });
+                        }}
+                        className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                      >
+                        <option value="individu">Individu (1 Orang)</option>
+                        <option value="pair">Pair (Berpasangan 2 Orang)</option>
+                      </select>
+                    )}
+                  </div>
+
+                  {newAthlete.branch === 'poomsae' && (
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Tipe Poomsae</label>
+                      <select
+                        value={newAthlete.poomsae_style}
+                        onChange={e =>
+                          setNewAthlete({ ...newAthlete, poomsae_style: e.target.value as PoomsaeStyle })
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                      >
+                        <option value="Recognized">Recognized Poomsae</option>
+                        <option value="Freestyle">Freestyle Poomsae</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {newAthlete.branch === 'poomsae' && newAthlete.participation_type === 'pair' && (
                     <div className="sm:col-span-2">
-                      <label className="block font-bold text-rose-700 mb-1">Nama Atlet 2 (Partner Pair)</label>
+                      <label className="block font-bold text-rose-700 mb-1">Nama Atlet 2 (Partner Pair Poomsae)</label>
                       <Input 
                         placeholder="Contoh: Siti Aisyah" 
                         value={newAthlete.athlete2_name} 
@@ -752,28 +1290,43 @@ function AdminContent() {
                   )}
 
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Kategori</label>
+                    <label className="block font-bold text-gray-700 mb-1">Kelompok Usia</label>
                     <select
-                      value={newAthlete.category_type}
-                      onChange={e => setNewAthlete({ ...newAthlete, category_type: e.target.value as any })}
+                      value={newAthlete.age_group}
+                      onChange={e => setNewAthlete({ ...newAthlete, age_group: e.target.value })}
                       className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                     >
-                      <option value="prestasi">Prestasi</option>
-                      <option value="festival">Festival</option>
-                      <option value="speed_kick">Speed Kicking</option>
+                      <option value="Pra-Cadet">Pra-Cadet</option>
+                      <option value="Cadet">Cadet</option>
+                      <option value="Junior">Junior</option>
+                      <option value="Senior">Senior</option>
+                      <option value="Master">Master</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Tingkatan Atlet</label>
+                    <label className="block font-bold text-gray-700 mb-1">Kategori Gender</label>
                     <select
-                      value={newAthlete.level}
-                      onChange={e => setNewAthlete({ ...newAthlete, level: e.target.value as any })}
+                      value={newAthlete.gender}
+                      onChange={e => setNewAthlete({ ...newAthlete, gender: e.target.value as 'Putra' | 'Putri' | 'Campuran' })}
                       className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                     >
-                      <option value="prestasi">Prestasi</option>
-                      <option value="pemula">Pemula</option>
+                      <option value="Putra">Putra</option>
+                      <option value="Putri">Putri</option>
+                      {newAthlete.branch === 'poomsae' && newAthlete.participation_type === 'pair' && (
+                        <option value="Campuran">Campuran (Pair)</option>
+                      )}
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Tingkatan Sabuk</label>
+                    <Input 
+                      placeholder="Contoh: Dan I / Geup 4" 
+                      value={newAthlete.dan_level} 
+                      onChange={e => setNewAthlete({ ...newAthlete, dan_level: e.target.value })} 
+                      className="text-xs h-9"
+                    />
                   </div>
 
                   <div>
@@ -797,7 +1350,11 @@ function AdminContent() {
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className="block font-bold text-gray-700 mb-1">Tautan YouTube Peserta</label>
+                    <label className="block font-bold text-gray-700 mb-1">
+                      {newAthlete.branch === 'poomsae' && newAthlete.level === 'prestasi'
+                        ? 'Tautan Video YouTube 1 (Poomsae Form 1)'
+                        : `Tautan Video YouTube (${newAthlete.branch === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'})`}
+                    </label>
                     <Input 
                       placeholder="https://youtube.com/watch?v=..." 
                       value={newAthlete.youtube_url} 
@@ -806,9 +1363,31 @@ function AdminContent() {
                     />
                   </div>
 
+                  {newAthlete.branch === 'poomsae' && newAthlete.level === 'prestasi' && (
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-[#C8102E] mb-1">
+                        Tautan Video YouTube 2 (Poomsae Form 2 — Prestasi)
+                      </label>
+                      <Input
+                        placeholder="https://youtube.com/watch?v=... (Gerakan ke-2)"
+                        value={newAthlete.youtube_url_2}
+                        onChange={e => setNewAthlete({ ...newAthlete, youtube_url_2: e.target.value })}
+                        className="text-xs h-9 border-red-200 bg-red-50/20"
+                      />
+                    </div>
+                  )}
+
                   <div className="flex items-end">
-                    <Button type="submit" size="sm" className="w-full h-9 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23]">
-                      <Plus className="w-4 h-4 mr-1" /> Daftarkan Atlet
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className={`w-full h-9 text-xs font-bold text-white ${
+                        newAthlete.branch === 'speed_kick'
+                          ? 'bg-amber-600 hover:bg-amber-700'
+                          : 'bg-[#C8102E] hover:bg-[#9B0C23]'
+                      }`}
+                    >
+                      <Plus className="w-4 h-4 mr-1" /> Daftarkan {newAthlete.branch === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'}
                     </Button>
                   </div>
                 </form>
@@ -823,7 +1402,7 @@ function AdminContent() {
                     <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
                       <th className="py-3 px-3">#</th>
                       <th className="py-3 px-3">Nama Atlet</th>
-                      <th className="py-3 px-3">Kategori</th>
+                      <th className="py-3 px-3">Cabang & Kelas</th>
                       <th className="py-3 px-3">Tingkatan</th>
                       <th className="py-3 px-3">Kontingen</th>
                       <th className="py-3 px-3">Tautan YouTube</th>
@@ -833,7 +1412,9 @@ function AdminContent() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {filteredAthletes.map((a, idx) => (
+                    {filteredAthletes.map((a, idx) => {
+                      const isSpeedKick = a.category_type === 'speed_kick';
+                      return (
                       <tr key={a.id} className="hover:bg-gray-50/70">
                         <td className="py-3 px-3 font-semibold text-gray-500">{idx + 1}</td>
                         <td className="py-3 px-3">
@@ -843,32 +1424,101 @@ function AdminContent() {
                               & {a.athlete2_name} <span className="text-[9px] bg-rose-50 px-1 rounded">(Pair)</span>
                             </div>
                           )}
+                          <div className="text-[10px] text-gray-500 mt-0.5">
+                            {[a.age_group, a.gender, a.dan_level].filter(Boolean).join(' • ')}
+                          </div>
                         </td>
                         <td className="py-3 px-3">
-                          <Badge variant="outline" className="text-[10px] uppercase">{a.category_type}</Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] font-black uppercase ${
+                                isSpeedKick
+                                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                  : 'border-red-200 bg-red-50 text-[#C8102E]'
+                              }`}
+                            >
+                              {isSpeedKick ? 'Speed Kicking' : 'Poomsae'}
+                            </Badge>
+                            {a.category_name && (
+                              <span className="text-[10px] text-gray-600 font-medium">{a.category_name}</span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-3">
-                          <Badge variant="secondary" className="text-[10px] uppercase">{a.level}</Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            <Badge variant="secondary" className="text-[10px] uppercase">{a.level}</Badge>
+                            <span className="text-[10px] text-gray-500 uppercase">{a.participation_type}</span>
+                          </div>
                         </td>
                         <td className="py-3 px-3 text-gray-600">{a.contingent} ({a.province})</td>
                         <td className="py-3 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <Input 
-                              defaultValue={a.youtube_url || ''} 
-                              onBlur={e => {
-                                if (e.target.value !== a.youtube_url) {
-                                  handleUpdateYouTubeUrl(a.id, e.target.value);
-                                }
-                              }}
-                              placeholder="Tempel link YouTube..."
-                              className="text-[11px] h-7 w-48 font-mono"
-                            />
-                            {a.youtube_url && (
-                              <a href={a.youtube_url} target="_blank" rel="noreferrer" className="text-red-600 hover:text-red-800">
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
-                            )}
-                          </div>
+                          {(() => {
+                            const isPoomsaePrestasi =
+                              !isSpeedKick && (a.level === 'prestasi' || a.category_type === 'prestasi');
+                            return (
+                              <div className="space-y-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  {isPoomsaePrestasi && (
+                                    <span className="text-[10px] font-black text-gray-500 w-5 shrink-0">
+                                      F1
+                                    </span>
+                                  )}
+                                  <Input
+                                    key={`${a.id}-yt1-${a.youtube_url || ''}`}
+                                    defaultValue={a.youtube_url || ''}
+                                    onBlur={e => {
+                                      if (e.target.value.trim() !== (a.youtube_url || '')) {
+                                        handleUpdateYouTubeUrl(a.id, e.target.value, 1);
+                                      }
+                                    }}
+                                    placeholder={isPoomsaePrestasi ? 'Link YouTube Form 1...' : 'Tempel link YouTube...'}
+                                    className="text-[11px] h-7 w-48 font-mono"
+                                  />
+                                  {a.youtube_url && (
+                                    <a
+                                      href={a.youtube_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="Buka Video 1"
+                                      className="text-red-600 hover:text-red-800 shrink-0"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                                {isPoomsaePrestasi && (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
+                                      F2
+                                    </span>
+                                    <Input
+                                      key={`${a.id}-yt2-${a.youtube_url_2 || ''}`}
+                                      defaultValue={a.youtube_url_2 || ''}
+                                      onBlur={e => {
+                                        if (e.target.value.trim() !== (a.youtube_url_2 || '')) {
+                                          handleUpdateYouTubeUrl(a.id, e.target.value, 2);
+                                        }
+                                      }}
+                                      placeholder="Link YouTube Form 2..."
+                                      className="text-[11px] h-7 w-48 font-mono border-red-200 bg-red-50/20"
+                                    />
+                                    {a.youtube_url_2 && (
+                                      <a
+                                        href={a.youtube_url_2}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title="Buka Video 2"
+                                        className="text-red-600 hover:text-red-800 shrink-0"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5" />
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-3 text-center">
                           <Badge variant={a.verification_status === 'terverifikasi' ? 'success' : a.verification_status === 'ditolak' ? 'destructive' : 'warning'} className="text-[10px]">
@@ -889,27 +1539,51 @@ function AdminContent() {
                               size="sm" 
                               variant="outline" 
                               onClick={() => handleVerifyAthlete(a.id, 'ditolak')}
-                              className="h-7 text-[10px] text-rose-700 hover:bg-rose-50 border-rose-300"
+                              className="h-7 text-[10px] text-amber-700 hover:bg-amber-50 border-amber-300"
                             >
                               Tolak
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setAthleteToDelete(a)}
+                              title={`Hapus data atlet ${a.name}`}
+                              className="h-7 px-2 text-[10px] text-rose-700 hover:bg-rose-50 border-rose-300 gap-1"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Hapus</span>
                             </Button>
                           </div>
                         </td>
                         <td className="py-3 px-3 text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             <select
-                              value={selectedQueueArena[a.id] || 'A'}
-                              onChange={(e) => setSelectedQueueArena({ ...selectedQueueArena, [a.id]: e.target.value as any })}
+                              value={
+                                selectedQueueArena[a.id] && activeArenas.includes(selectedQueueArena[a.id])
+                                  ? selectedQueueArena[a.id]
+                                  : isSpeedKick && activeArenas.includes('C')
+                                    ? 'C'
+                                    : activeArenas[0]
+                              }
+                              onChange={(e) => setSelectedQueueArena({ ...selectedQueueArena, [a.id]: e.target.value as ArenaCode })}
                               className="h-7 text-[11px] font-bold rounded border border-gray-200 px-1 bg-white"
                             >
-                              <option value="A">Lap A</option>
-                              <option value="B">Lap B</option>
-                              <option value="C">Lap C</option>
+                              {activeArenas.map((ar) => (
+                                <option key={ar} value={ar}>Lap {ar}</option>
+                              ))}
                             </select>
                             <Button
                               size="sm"
                               disabled={a.verification_status === 'ditolak'}
-                              onClick={() => handleQueueAthlete(a, selectedQueueArena[a.id] || 'A')}
+                              onClick={() => {
+                                const targetArena =
+                                  selectedQueueArena[a.id] && activeArenas.includes(selectedQueueArena[a.id])
+                                    ? selectedQueueArena[a.id]
+                                    : isSpeedKick && activeArenas.includes('C')
+                                      ? 'C'
+                                      : activeArenas[0];
+                                handleQueueAthlete(a, targetArena);
+                              }}
                               className="h-7 text-[10px] font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
                             >
                               + Antrekan
@@ -917,11 +1591,104 @@ function AdminContent() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
+                    {filteredAthletes.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="py-8 text-center text-gray-500 text-xs">
+                          Belum ada atlet terdaftar pada filter cabang/pencarian ini.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
             </Card>
+
+            {/* Dialog Konfirmasi Hapus 1 Atlet */}
+            <Dialog open={Boolean(athleteToDelete)} onOpenChange={(open) => { if (!open && !isDeletingAthlete) setAthleteToDelete(null); }}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-rose-700">
+                    <Trash2 className="w-5 h-5" />
+                    <span>Hapus Data Atlet</span>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Data atlet yang dihapus akan dihilangkan dari daftar verifikasi dan database secara permanen.
+                  </DialogDescription>
+                </DialogHeader>
+                {athleteToDelete && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5 text-xs space-y-1">
+                    <div className="font-bold text-gray-900">
+                      {athleteToDelete.name}
+                      {athleteToDelete.athlete2_name ? ` & ${athleteToDelete.athlete2_name}` : ''}
+                    </div>
+                    <div className="text-gray-600">
+                      {athleteToDelete.category_name || athleteToDelete.category_type}
+                    </div>
+                    <div className="text-gray-500">
+                      Kontingen: {athleteToDelete.contingent || '-'} ({athleteToDelete.province || '-'})
+                    </div>
+                  </div>
+                )}
+                <DialogFooter className="gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isDeletingAthlete}
+                    onClick={() => setAthleteToDelete(null)}
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={isDeletingAthlete}
+                    onClick={() => void handleConfirmDeleteAthlete()}
+                    className="bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    {isDeletingAthlete ? 'Menghapus...' : 'Ya, Hapus Data'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Dialog Konfirmasi Kosongkan Seluruh Data Atlet */}
+            <Dialog open={clearAthletesOpen} onOpenChange={(open) => { if (!open && !isClearingAthletes) setClearAthletesOpen(false); }}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-rose-700">
+                    <AlertTriangle className="w-5 h-5" />
+                    <span>Kosongkan Seluruh Data Atlet?</span>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Tindakan ini akan menghapus seluruh {athletes.length} data atlet yang terdaftar saat ini (baik Poomsae maupun Speed Kicking) secara permanen dan tidak dapat dibatalkan.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Pastikan Anda sudah mencadangkan data atau siap mengimpor daftar peserta baru sebelum melanjutkan.
+                </div>
+                <DialogFooter className="gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isClearingAthletes}
+                    onClick={() => setClearAthletesOpen(false)}
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={isClearingAthletes}
+                    onClick={() => void handleConfirmClearAllAthletes()}
+                    className="bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    {isClearingAthletes ? 'Mengosongkan...' : 'Ya, Kosongkan Semua'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         )}
 
@@ -976,13 +1743,13 @@ function AdminContent() {
                       <div>
                         <label className="block font-bold text-gray-700 mb-1">Penugasan Arena</label>
                         <select
-                          value={newJudge.assigned_arena}
+                          value={activeArenas.includes(newJudge.assigned_arena as ArenaCode) ? newJudge.assigned_arena : activeArenas[0]}
                           onChange={e => setNewJudge({ ...newJudge, assigned_arena: e.target.value })}
                           className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                         >
-                          <option value="A">Lapangan A</option>
-                          <option value="B">Lapangan B</option>
-                          <option value="C">Lapangan C</option>
+                          {activeArenas.map((ar) => (
+                            <option key={ar} value={ar}>Lapangan {ar}</option>
+                          ))}
                         </select>
                       </div>
                       <div>
@@ -1064,13 +1831,13 @@ function AdminContent() {
                       <div>
                         <label className="block font-bold text-gray-700 mb-1">Arena Penugasan</label>
                         <select
-                          value={newUser.assigned_arena}
+                          value={activeArenas.includes(newUser.assigned_arena as ArenaCode) ? newUser.assigned_arena : activeArenas[0]}
                           onChange={e => setNewUser({ ...newUser, assigned_arena: e.target.value })}
                           className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                         >
-                          <option value="A">Lapangan A</option>
-                          <option value="B">Lapangan B</option>
-                          <option value="C">Lapangan C</option>
+                          {activeArenas.map((ar) => (
+                            <option key={ar} value={ar}>Lapangan {ar}</option>
+                          ))}
                         </select>
                       </div>
                     </div>
@@ -1084,8 +1851,37 @@ function AdminContent() {
 
             {/* Judges List Table */}
             <Card>
-              <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Daftar Wasit & Juri Terdaftar</CardTitle>
+              <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">Daftar Wasit &amp; Juri Terdaftar</CardTitle>
+                  <CardDescription className="text-[11px] mt-0.5">
+                    Juri login menggunakan Kode Juri &amp; PIN tanpa perlu akun Google.
+                  </CardDescription>
+                </div>
+                {isAdminUser && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={syncingJudgeCreds}
+                    onClick={async () => {
+                      setSyncingJudgeCreds(true);
+                      try {
+                        const count = await dbService.syncAllJudgeCredentialsToFirestore(true);
+                        setAlertMessage(
+                          `${count} Kode Juri & PIN berhasil disinkronkan ke cloud. Juri dapat langsung login menggunakan Kode & PIN.`
+                        );
+                      } catch (err) {
+                        setAlertMessage(`Gagal menyinkronkan PIN juri: ${(err as Error).message}`);
+                      } finally {
+                        setSyncingJudgeCreds(false);
+                      }
+                    }}
+                    className="h-8 text-[11px] font-bold border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mr-1" /> Sync Kode &amp; PIN Juri ke Cloud
+                  </Button>
+                )}
               </CardHeader>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
@@ -1122,6 +1918,268 @@ function AdminContent() {
                 </table>
               </div>
             </Card>
+
+            {/* Master Admin & Operator Users Table (Multi-Device Firebase Auto-Connect) */}
+            <Card className="border-t-4 border-t-[#C8102E]">
+              <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">Daftar Akun Admin &amp; Operator (Auto-Connect Firebase)</CardTitle>
+                  <CardDescription className="text-[11px] mt-0.5">
+                    Semua perangkat yang login dengan Username/Email &amp; PIN akun aktif di bawah ini otomatis terhubung ke Firebase tanpa login Google.
+                  </CardDescription>
+                </div>
+                {isAdminUser && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={syncingStaffCreds}
+                    onClick={async () => {
+                      setSyncingStaffCreds(true);
+                      try {
+                        const count = await dbService.syncAllStaffCredentialsToFirestore(true);
+                        setAlertMessage(
+                          `${count} akun Admin & Operator berhasil disinkronkan ke Firebase. Semua perangkat sekarang bisa login dengan Username & PIN dan otomatis terhubung ke cloud.`
+                        );
+                      } catch (err) {
+                        setAlertMessage(`Gagal menyinkronkan akun Admin & Operator: ${(err as Error).message}`);
+                      } finally {
+                        setSyncingStaffCreds(false);
+                      }
+                    }}
+                    className="h-8 text-[11px] font-bold border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mr-1" /> Sync Login Admin &amp; Operator ke Cloud
+                  </Button>
+                )}
+              </CardHeader>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
+                      <th className="py-2.5 px-3">Nama Petugas</th>
+                      <th className="py-2.5 px-3">Username / Email</th>
+                      <th className="py-2.5 px-3">Role</th>
+                      <th className="py-2.5 px-3">Arena</th>
+                      <th className="py-2.5 px-3 text-center">Status</th>
+                      <th className="py-2.5 px-3 text-right">Aksi PIN &amp; Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {users.map((u) => {
+                      const isEditingPin = editingUserPinId === u.id;
+                      const isActive = u.status !== 'inactive';
+                      return (
+                        <tr key={u.id} className="hover:bg-gray-50">
+                          <td className="py-2.5 px-3 font-bold text-gray-900">{u.name}</td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-mono font-bold text-gray-900">{u.username || '-'}</div>
+                            {u.email && <div className="text-[10px] text-gray-500 font-mono">{u.email}</div>}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <Badge
+                              variant={u.role === 'admin' ? 'destructive' : u.role === 'operator' ? 'default' : 'secondary'}
+                              className="text-[10px] uppercase"
+                            >
+                              {u.role}
+                            </Badge>
+                          </td>
+                          <td className="py-2.5 px-3 text-gray-600">
+                            {u.assigned_arena ? `Lapangan ${u.assigned_arena}` : 'Semua Arena'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                isActive
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-gray-100 text-gray-500 border border-gray-200'
+                              }`}
+                            >
+                              {isActive ? 'AKTIF' : 'NONAKTIF'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            {isEditingPin ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <Input
+                                  type="password"
+                                  value={editingUserPinValue}
+                                  onChange={(e) => setEditingUserPinValue(e.target.value)}
+                                  placeholder="PIN baru (min 4)"
+                                  className="h-7 w-32 text-xs font-mono"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => {
+                                    const nextPin = editingUserPinValue.trim();
+                                    if (nextPin.length < 4) {
+                                      setAlertMessage('PIN / kata sandi minimal 4 karakter.');
+                                      return;
+                                    }
+                                    dbService.updateUser({ ...u, pin: nextPin });
+                                    setEditingUserPinId(null);
+                                    setEditingUserPinValue('');
+                                    setAlertMessage(
+                                      `PIN akun "${u.username || u.name}" berhasil diperbarui. Sesi lama yang memakai PIN sebelumnya otomatis dicabut.`
+                                    );
+                                  }}
+                                  className="h-7 px-2.5 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+                                >
+                                  Simpan
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setEditingUserPinId(null);
+                                    setEditingUserPinValue('');
+                                  }}
+                                  className="h-7 px-2 text-[10px]"
+                                >
+                                  Batal
+                                </Button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setEditingUserPinId(u.id);
+                                    setEditingUserPinValue('');
+                                  }}
+                                  className="h-7 px-2.5 text-[10px] font-bold"
+                                >
+                                  Ubah PIN
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    const nextStatus = isActive ? 'inactive' : 'active';
+                                    dbService.updateUser({ ...u, status: nextStatus });
+                                    setAlertMessage(
+                                      `Status akun "${u.username || u.name}" diubah menjadi ${nextStatus === 'active' ? 'AKTIF' : 'NONAKTIF'}.`
+                                    );
+                                  }}
+                                  className={`h-7 px-2.5 text-[10px] font-bold ${
+                                    isActive
+                                      ? 'border-rose-200 text-rose-700 hover:bg-rose-50'
+                                      : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  {isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                                </Button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+
+            {/* Google Staff Accounts & Firebase Role Management */}
+            {isAdminUser && (
+              <Card className="border-t-4 border-t-emerald-600">
+                <CardHeader className="pb-3 flex flex-row items-center justify-between gap-4">
+                  <div>
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-emerald-600" />
+                      Daftar Akun Google Terdaftar (Akses Firebase)
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Digunakan untuk akses Admin &amp; Operator via Google. Khusus Juri kini cukup login menggunakan Kode Juri &amp; PIN tanpa akun Google.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={loadingStaff}
+                    onClick={() => void loadFirebaseStaff()}
+                    className="text-xs font-bold shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mr-1" /> Muat Ulang
+                  </Button>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
+                        <th className="py-2.5 px-3">Nama Akun</th>
+                        <th className="py-2.5 px-3">Email Google</th>
+                        <th className="py-2.5 px-3">Peran Firebase</th>
+                        <th className="py-2.5 px-3">Arena</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {staffProfiles.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-5 px-3 text-center text-gray-500">
+                            {loadingStaff
+                              ? 'Memuat daftar akun Google dari Firestore...'
+                              : 'Belum ada akun Google lain yang login ke aplikasi ini.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        staffProfiles.map((sp) => (
+                          <tr key={sp.uid} className="hover:bg-gray-50">
+                            <td className="py-2.5 px-3 font-bold text-gray-900">{sp.displayName}</td>
+                            <td className="py-2.5 px-3 font-mono text-gray-700">{sp.email}</td>
+                            <td className="py-2.5 px-3">
+                              <select
+                                value={sp.role}
+                                disabled={savingStaffUid === sp.uid}
+                                onChange={(e) =>
+                                  void handleUpdateStaffRole(
+                                    sp,
+                                    e.target.value as FirebaseStaffProfile['role'],
+                                    sp.assigned_arena
+                                  )
+                                }
+                                className="h-8 rounded-lg border border-gray-200 px-2 bg-white text-xs font-bold"
+                              >
+                                <option value="viewer">Viewer (Baca & Tulis Operasional)</option>
+                                <option value="media">Media / Layar</option>
+                                <option value="juri">Juri</option>
+                                <option value="operator">Operator</option>
+                                <option value="admin">Admin Penuh</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <select
+                                value={sp.assigned_arena || ''}
+                                disabled={savingStaffUid === sp.uid}
+                                onChange={(e) =>
+                                  void handleUpdateStaffRole(
+                                    sp,
+                                    sp.role,
+                                    e.target.value || null
+                                  )
+                                }
+                                className="h-8 rounded-lg border border-gray-200 px-2 bg-white text-xs font-bold"
+                              >
+                                <option value="">Semua Arena</option>
+                                {activeArenas.map((ar) => (
+                                  <option key={ar} value={ar}>Lapangan {ar}</option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            )}
           </div>
         )}
 
@@ -1130,22 +2188,313 @@ function AdminContent() {
         {/* ============================================================ */}
         {activeTab === 'bracket' && (
           <div className="space-y-6">
+            {/* Bagan Prestasi Dikelompokkan: Kelompok Usia • Jenis Kelamin • Tipe Poomsae */}
+            <Card className="border-t-4 border-t-[#C8102E]">
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-[#C8102E]" />
+                      Bagan Prestasi Poomsae (Kelompok Usia • Jenis Kelamin • Tipe Poomsae)
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Atlet Poomsae Prestasi otomatis dikelompokkan per kelas berdasarkan Kelompok Usia, Jenis Kelamin, dan Tipe Poomsae (Recognized/Freestyle • Individu/Pair). Kelas ≤8 atlet langsung Final; &gt;8 atlet melalui Penyisihan → Top 8 Final.
+                    </CardDescription>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="bg-red-50 border-red-200 text-[#C8102E] text-xs font-black px-2.5 py-1">
+                      {filteredPrestasiClasses.length} Kelas • {totalFilteredPrestasiAthletes} Atlet
+                    </Badge>
+                    {filteredPrestasiClasses.length > 0 && (
+                      <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
+                        <span className="text-[11px] font-bold text-gray-600 px-1.5">Jadwalkan Semua:</span>
+                        {activeArenas.map((ar) => (
+                          <Button
+                            key={ar}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleScheduleAllPrestasiClasses(filteredPrestasiClasses, ar)}
+                            className="h-7 px-2.5 text-[11px] font-black bg-white hover:bg-red-50 hover:text-[#C8102E] border-gray-200"
+                          >
+                            Lap {ar}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="space-y-4">
+                {/* Filter Bar: Kelompok Usia, Jenis Kelamin, Tipe Poomsae */}
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-gray-50 p-3 rounded-2xl border border-gray-200 text-xs">
+                  <div>
+                    <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                      1. Kelompok Usia
+                    </label>
+                    <select
+                      value={prestasiAgeFilter}
+                      onChange={(e) => setPrestasiAgeFilter(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                    >
+                      <option value="ALL">Semua Kelompok Usia ({availablePrestasiAges.length})</option>
+                      {availablePrestasiAges.map((age) => (
+                        <option key={age} value={age}>
+                          {age}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                      2. Jenis Kelamin
+                    </label>
+                    <select
+                      value={prestasiGenderFilter}
+                      onChange={(e) =>
+                        setPrestasiGenderFilter(e.target.value as 'ALL' | 'Putra' | 'Putri' | 'Campuran')
+                      }
+                      className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                    >
+                      <option value="ALL">Semua Jenis Kelamin</option>
+                      <option value="Putra">Putra</option>
+                      <option value="Putri">Putri</option>
+                      <option value="Campuran">Campuran (Pair)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                      3. Tipe Poomsae
+                    </label>
+                    <select
+                      value={prestasiTypeFilter}
+                      onChange={(e) =>
+                        setPrestasiTypeFilter(e.target.value as 'ALL' | PoomsaeTypeLabel)
+                      }
+                      className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                    >
+                      <option value="ALL">Semua Tipe Poomsae ({availablePrestasiTypes.length})</option>
+                      <option value="Recognized Individu">Recognized Individu</option>
+                      <option value="Recognized Pair">Recognized Pair</option>
+                      <option value="Freestyle Individu">Freestyle Individu</option>
+                      <option value="Freestyle Pair">Freestyle Pair</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setPrestasiAgeFilter('ALL');
+                        setPrestasiGenderFilter('ALL');
+                        setPrestasiTypeFilter('ALL');
+                      }}
+                      className="w-full h-9 text-xs font-bold bg-white"
+                    >
+                      <Filter className="w-3.5 h-3.5 mr-1.5" /> Reset Filter Bagan
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Grouped Prestasi Bracket Cards */}
+                {filteredPrestasiClasses.length === 0 ? (
+                  <div className="p-8 text-center rounded-2xl border border-dashed border-gray-300 bg-gray-50/70 space-y-2">
+                    <p className="text-sm font-bold text-gray-700">
+                      Belum ada atlet Poomsae Prestasi yang sesuai dengan filter bagan ini.
+                    </p>
+                    <p className="text-xs text-gray-500">
+                      Tambahkan atau impor peserta Poomsae berlevel Prestasi melalui Tab 3 (Data &amp; Verifikasi Atlet).
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {filteredPrestasiClasses.map((cls) => {
+                      const chosenArena = selectedPrestasiArena[cls.key] || 'A';
+                      const classLabel = cls.className.slice(0, 120);
+                      const classAthleteIds = new Set(cls.athletes.map((a) => a.id));
+                      const scheduledCount = matches.filter(
+                        (m) =>
+                          m.level === 'prestasi' &&
+                          m.round === cls.initialRound &&
+                          m.group_name === classLabel &&
+                          classAthleteIds.has(m.athlete_id)
+                      ).length;
+                      const completedPrelimCount = matches.filter(
+                        (m) =>
+                          classAthleteIds.has(m.athlete_id) &&
+                          m.level === 'prestasi' &&
+                          m.round === 'penyisihan' &&
+                          m.status === 'selesai' &&
+                          (m.final_score ?? 0) > 0
+                      ).length;
+
+                      return (
+                        <div
+                          key={cls.key}
+                          className="rounded-2xl border border-gray-200 bg-white shadow-xs overflow-hidden flex flex-col"
+                        >
+                          {/* Class Header */}
+                          <div className="p-3.5 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge className="bg-slate-900 text-white text-[10px] font-black uppercase">
+                                  {cls.ageGroup}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[10px] font-black uppercase ${
+                                    cls.gender === 'Putra'
+                                      ? 'border-blue-200 bg-blue-50 text-blue-800'
+                                      : cls.gender === 'Putri'
+                                        ? 'border-pink-200 bg-pink-50 text-pink-800'
+                                        : 'border-purple-200 bg-purple-50 text-purple-800'
+                                  }`}
+                                >
+                                  {cls.gender}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[10px] font-black uppercase ${
+                                    cls.poomsaeStyle === 'Freestyle'
+                                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                      : 'border-red-200 bg-red-50 text-[#C8102E]'
+                                  }`}
+                                >
+                                  {cls.poomsaeType}
+                                </Badge>
+                              </div>
+
+                              <Badge
+                                variant="outline"
+                                className={`text-[10px] font-black ${
+                                  cls.isDirectFinal
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                    : 'border-amber-300 bg-amber-50 text-amber-900'
+                                }`}
+                              >
+                                {cls.isDirectFinal
+                                  ? `Langsung Final (${cls.athletes.length} Atlet)`
+                                  : `Penyisihan → Top 8 (${cls.athletes.length} Atlet)`}
+                              </Badge>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+                              <span className="font-bold text-gray-800">{cls.className}</span>
+                              <span className="font-semibold">
+                                Terjadwal: {scheduledCount}/{cls.athletes.length}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Athlete Roster */}
+                          <div className="p-3 space-y-1.5 max-h-56 overflow-y-auto flex-1">
+                            {cls.athletes.map((ath, idx) => (
+                              <div
+                                key={ath.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50 border border-gray-100 text-xs"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <span className="w-5 h-5 rounded-md bg-white border border-gray-200 text-[10px] font-black text-gray-700 flex items-center justify-center shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-gray-900 truncate">
+                                      {ath.name}
+                                      {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                    </div>
+                                    <div className="text-[10px] text-gray-500 truncate">
+                                      {ath.contingent} • {ath.dan_level}
+                                    </div>
+                                  </div>
+                                </div>
+                                <Badge
+                                  variant="outline"
+                                  className={`text-[9px] shrink-0 uppercase ${
+                                    ath.verification_status === 'terverifikasi'
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                      : 'border-amber-200 bg-amber-50 text-amber-700'
+                                  }`}
+                                >
+                                  {ath.verification_status}
+                                </Badge>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Class Schedule & Cut-Off Footer */}
+                          <div className="p-3 bg-gray-50 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={chosenArena}
+                                onChange={(e) =>
+                                  setSelectedPrestasiArena((prev) => ({
+                                    ...prev,
+                                    [cls.key]: e.target.value as ArenaCode,
+                                  }))
+                                }
+                                className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-xs font-bold text-gray-800"
+                              >
+                                {activeArenas.map((ar) => (
+                                  <option key={ar} value={ar}>Lapangan {ar}</option>
+                                ))}
+                              </select>
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() =>
+                                  handleSchedulePrestasiClass(
+                                    cls,
+                                    activeArenas.includes(chosenArena) ? chosenArena : activeArenas[0]
+                                  )
+                                }
+                                className="h-8 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
+                              >
+                                <Calendar className="w-3.5 h-3.5 mr-1" /> Jadwalkan {cls.isDirectFinal ? 'Final' : 'Penyisihan'}
+                              </Button>
+                            </div>
+
+                            {completedPrelimCount > 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleRunCutoffForClass(cls)}
+                                className="h-8 text-xs font-bold border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                              >
+                                <Award className="w-3.5 h-3.5 mr-1" /> Cut-Off Top 8 ({completedPrelimCount})
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
             <Card className="border-t-4 border-t-amber-500">
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
                   <GitBranch className="w-5 h-5 text-amber-500" />
-                  Manajemen Bagan Turnamen, Logika Cut-Off & Pengelompokan Pemula
+                  Otomatisasi Cut-Off Final & Pengelompokan Pemula
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Sesuai spesifikasi WT: ≤8 atlet langsung babak final. &gt;8 atlet melalui penyisihan lalu top 8 masuk final dengan urutan nilai terkecil ke terbesar.
+                  Sesuai spesifikasi WT: Cut-Off diproses terpisah untuk setiap kelas Prestasi (Usia • Gender • Tipe Poomsae) agar tidak tercampur, lalu Top 8 diurutkan dari nilai terkecil ke terbesar.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <h4 className="font-black text-sm text-amber-950">Jalankan Otomatisasi Cut-Off Babak Final</h4>
+                    <h4 className="font-black text-sm text-amber-950">Jalankan Otomatisasi Cut-Off Babak Final (Per Kelas Prestasi)</h4>
                     <p className="text-xs text-amber-800 mt-0.5">
-                      Sistem akan mengambil 8 atlet dengan nilai tertinggi dari babak penyisihan di Lapangan {selectedArenaConsole}, lalu membentuk partai final yang diurutkan dari nilai terkecil ke terbesar.
+                      Sistem akan mengambil Top 8 dari masing-masing kelas Prestasi di Lapangan {selectedArenaConsole}, lalu membentuk partai final yang diurutkan dari nilai terkecil ke terbesar.
                     </p>
                   </div>
                   <Button 
@@ -1183,7 +2532,7 @@ function AdminContent() {
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="text-xs text-emerald-800 font-medium">Jadwalkan ke:</span>
-                          {(['A', 'B', 'C'] as const).map(ar => (
+                          {activeArenas.map(ar => (
                             <Button
                               key={ar}
                               size="sm"

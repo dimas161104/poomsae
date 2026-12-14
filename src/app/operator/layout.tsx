@@ -1,3 +1,5 @@
+import { RoleGuard } from '@/components/shared/role-guard';
+
 export default function OperatorLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return <RoleGuard requiredRole="operator">{children}</RoleGuard>;
 }

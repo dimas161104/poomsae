@@ -15,19 +15,24 @@ import { Match, TournamentSettings } from '@/types/database';
 import { calculateFormScore } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { printRecapSheet } from '@/lib/export-utils';
+import { getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
 
 export default function MonitorPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [selectedArena, setSelectedArena] = useState<'A' | 'B' | 'C'>('A');
+  const [selectedArena, setSelectedArena] = useState<ArenaCode>('A');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
 
   const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
   const [matches, setMatches] = useState<Match[]>(dbService.getMatches());
+  const activeArenas = getActiveArenaCodes(settings.arena_count);
 
   // Subscribe to real-time updates
   useEffect(() => {
     const handleSync = () => {
-      setSettings(dbService.getSettings());
+      const latestSettings = dbService.getSettings();
+      setSettings(latestSettings);
+      const validArenas = getActiveArenaCodes(latestSettings.arena_count);
+      setSelectedArena((prev) => (validArenas.includes(prev) ? prev : validArenas[0]));
       setMatches(dbService.getMatches());
     };
 
@@ -100,7 +105,7 @@ export default function MonitorPage() {
 
               <div className="flex items-center space-x-2">
                 <div className="flex bg-white border rounded-lg p-0.5 shadow-xs">
-                  {(['A', 'B', 'C'] as const).map(code => (
+                  {activeArenas.map(code => (
                     <button
                       key={code}
                       onClick={() => setSelectedArena(code)}

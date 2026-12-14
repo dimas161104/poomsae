@@ -1,14 +1,27 @@
 'use client';
 
-import React, { useState } from 'react';
-import { 
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter 
+import React, { useState, useRef } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Athlete, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
 import { dbService } from '@/lib/db-service';
-import { Upload, FileText, CheckCircle2, AlertCircle, Copy, Check } from 'lucide-react';
+import {
+  FileSpreadsheet,
+  Upload,
+  CheckCircle2,
+  AlertCircle,
+  Download,
+  RefreshCw,
+} from 'lucide-react';
 
 interface ImportAthletesModalProps {
   isOpen: boolean;
@@ -16,100 +29,444 @@ interface ImportAthletesModalProps {
   onSuccess: (count: number) => void;
 }
 
+type DefaultBranch = 'auto' | 'poomsae' | 'speed_kick';
+
+function normalizeKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
+function pickColumn(row: Record<string, string>, aliases: string[]): string {
+  for (const alias of aliases) {
+    const val = row[alias];
+    if (val !== undefined && val.trim() !== '') {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function detectBranch(
+  cabangVal: string,
+  sheetName: string,
+  fallback: DefaultBranch
+): 'poomsae' | 'speed_kick' {
+  const combined = `${cabangVal} ${sheetName}`.toLowerCase();
+  if (combined.includes('speed') || combined.includes('kick')) {
+    return 'speed_kick';
+  }
+  if (combined.includes('poomsae') || combined.includes('pumsae') || combined.includes('festival')) {
+    return 'poomsae';
+  }
+  return fallback === 'speed_kick' ? 'speed_kick' : 'poomsae';
+}
+
+function parseGender(
+  raw: string,
+  isSpeedKick: boolean,
+  isPair: boolean
+): 'Putra' | 'Putri' | 'Campuran' {
+  const v = raw.toLowerCase().trim();
+  if (v === 'putri' || v === 'p' || v === 'perempuan' || v === 'wanita' || v === 'female' || v === 'f') {
+    return 'Putri';
+  }
+  if (!isSpeedKick && (v === 'campuran' || v === 'mix' || v === 'mixed' || (isPair && v === 'c'))) {
+    return 'Campuran';
+  }
+  return 'Putra';
+}
+
+function parseWorkbookToAthletes(
+  workbook: XLSX.WorkBook,
+  selectedSheet: string,
+  fallbackBranch: DefaultBranch
+): Athlete[] {
+  const sheetsToRead =
+    selectedSheet === 'ALL' ? workbook.SheetNames : workbook.SheetNames.filter((n) => n === selectedSheet);
+
+  const athletes: Athlete[] = [];
+  const timestamp = Date.now();
+  const nowIso = new Date().toISOString();
+
+  sheetsToRead.forEach((sheetName) => {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) return;
+
+    const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+      defval: '',
+      raw: false,
+    });
+
+    rawRows.forEach((rawRow) => {
+      const row: Record<string, string> = {};
+      Object.entries(rawRow).forEach(([k, v]) => {
+        row[normalizeKey(k)] = String(v ?? '').trim();
+      });
+
+      const name = pickColumn(row, [
+        'nama',
+        'nama_atlet',
+        'nama_lengkap',
+        'nama_peserta',
+        'atlet',
+        'atlet_1',
+        'nama_atlet_1',
+        'peserta',
+        'name',
+      ]);
+      if (!name) return;
+
+      const partner = pickColumn(row, [
+        'nama_partner',
+        'partner',
+        'atlet_2',
+        'nama_atlet_2',
+        'pasangan',
+        'partner_pair',
+        'athlete2_name',
+      ]);
+
+      const cabangRaw = pickColumn(row, [
+        'cabang',
+        'cabang_lomba',
+        'cabor',
+        'event',
+        'kategori_lomba',
+        'kategori',
+        'jenis_lomba',
+        'category_type',
+      ]);
+
+      const branch = detectBranch(cabangRaw, sheetName, fallbackBranch);
+      const isSpeedKick = branch === 'speed_kick';
+
+      const ageGroup =
+        pickColumn(row, [
+          'kelompok_usia',
+          'usia',
+          'umur',
+          'kelas_usia',
+          'age_group',
+          'divisi_usia',
+        ]) || 'Senior';
+
+      const levelRaw = pickColumn(row, ['tingkatan', 'level', 'divisi', 'kelas', 'grade']);
+      const resolvedLevel: AthleteLevel =
+        levelRaw.toLowerCase().includes('pemula') || levelRaw.toLowerCase().includes('festival')
+          ? 'pemula'
+          : 'prestasi';
+
+      const partRaw = pickColumn(row, ['partisipasi', 'format', 'tipe', 'participation_type']);
+      const resolvedParticipation: ParticipationType = isSpeedKick
+        ? 'individu'
+        : partRaw.toLowerCase().includes('pair') ||
+            partRaw.toLowerCase().includes('pasangan') ||
+            Boolean(partner)
+          ? 'pair'
+          : 'individu';
+
+      const genderRaw = pickColumn(row, ['gender', 'jenis_kelamin', 'jk', 'sex', 'putra_putri']);
+      const resolvedGender = parseGender(genderRaw, isSpeedKick, resolvedParticipation === 'pair');
+
+      const contingent =
+        pickColumn(row, ['kontingen', 'dojang', 'klub', 'club', 'pengcab', 'pengprov', 'tim', 'team']) ||
+        '-';
+      const province = pickColumn(row, ['provinsi', 'propinsi', 'daerah', 'province']) || '-';
+      const danLevel =
+        pickColumn(row, ['sabuk', 'tingkatan_sabuk', 'geup', 'dan', 'dan_level', 'belt']) ||
+        (resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I');
+      const youtubeUrl = pickColumn(row, [
+        'youtube_url',
+        'youtube_url_1',
+        'youtube',
+        'youtube_1',
+        'youtube1',
+        'link_youtube',
+        'link_youtube_1',
+        'video',
+        'video_1',
+        'link_video',
+        'link_video_1',
+        'url',
+        'url_1',
+      ]);
+      const youtubeUrl2 = pickColumn(row, [
+        'youtube_url_2',
+        'youtube_2',
+        'youtube2',
+        'link_youtube_2',
+        'link_youtube2',
+        'video_2',
+        'video2',
+        'link_video_2',
+        'url_2',
+        'link_2',
+      ]);
+
+      const poomsaeStyleRaw = pickColumn(row, [
+        'tipe_poomsae',
+        'jenis_poomsae',
+        'gaya_poomsae',
+        'gaya',
+        'style',
+        'poomsae_type',
+        'poomsae_style',
+      ]);
+      const poomsaeStyle: 'Recognized' | 'Freestyle' =
+        poomsaeStyleRaw.toLowerCase().includes('freestyle') ||
+        cabangRaw.toLowerCase().includes('freestyle')
+          ? 'Freestyle'
+          : 'Recognized';
+
+      const resolvedCategoryType: CategoryType = isSpeedKick
+        ? 'speed_kick'
+        : resolvedLevel === 'pemula'
+          ? 'festival'
+          : 'prestasi';
+
+      const levelLabel = resolvedLevel === 'pemula' ? 'Pemula' : 'Prestasi';
+      const resolvedCategoryName = isSpeedKick
+        ? `Speed Kicking ${ageGroup} ${resolvedGender} ${levelLabel}`
+        : `Poomsae ${poomsaeStyle} ${ageGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
+
+      const idx = athletes.length;
+      athletes.push({
+        id: `ath-xls-${timestamp}-${idx}`,
+        name: name.slice(0, 120),
+        athlete2_name: resolvedParticipation === 'pair' && partner ? partner.slice(0, 120) : null,
+        initials: name
+          .split(' ')
+          .filter(Boolean)
+          .map((w) => w[0])
+          .join('')
+          .slice(0, 3)
+          .toUpperCase(),
+        category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
+        category_name: resolvedCategoryName.slice(0, 160),
+        category_type: resolvedCategoryType,
+        level: resolvedLevel,
+        participation_type: resolvedParticipation,
+        contingent: contingent.slice(0, 160),
+        province: province.slice(0, 100),
+        gender: resolvedGender,
+        age_group: ageGroup.slice(0, 64),
+        dan_level: danLevel.slice(0, 64),
+        youtube_url: youtubeUrl ? youtubeUrl.slice(0, 300) : null,
+        youtube_url_2:
+          !isSpeedKick && resolvedLevel === 'prestasi' && youtubeUrl2
+            ? youtubeUrl2.slice(0, 300)
+            : null,
+        verification_status: 'menunggu',
+        verification_notes: `Diimpor dari Excel (${sheetName})`,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    });
+  });
+
+  return athletes;
+}
+
 export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthletesModalProps) {
-  const [activeImportTab, setActiveImportTab] = useState<'prestasi' | 'festival' | 'speed_kick'>('prestasi');
-  const [rawText, setRawText] = useState<string>('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [defaultBranch, setDefaultBranch] = useState<DefaultBranch>('auto');
+  const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
+  const [fileName, setFileName] = useState<string>('');
+  const [sheetNames, setSheetNames] = useState<string[]>([]);
+  const [selectedSheet, setSelectedSheet] = useState<string>('ALL');
   const [previewAthletes, setPreviewAthletes] = useState<Athlete[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>('');
-  const [isCopiedTemplate, setIsCopiedTemplate] = useState<boolean>(false);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  const getTemplateHeader = () => {
-    return 'Nama,Nama_Partner,Kategori,Tingkatan,Partisipasi,Kontingen,Provinsi,Gender,Sabuk,YouTube_URL';
-  };
-
-  const getSampleData = (type: CategoryType) => {
-    if (type === 'prestasi') {
-      return `${getTemplateHeader()}\nBayu Segara,,Senior Putra Prestasi,prestasi,individu,Pengcab Bandung,Jawa Barat,Putra,Dan II,https://youtube.com/watch?v=dQw4w9WgXcQ\nCitra Kirana,Rina Wijaya,Senior Putri Pair Prestasi,prestasi,pair,Dojang Rajawali,DKI Jakarta,Putri,Dan I,https://youtube.com/watch?v=dQw4w9WgXcQ`;
-    }
-    if (type === 'festival') {
-      return `${getTemplateHeader()}\nIlham Ramadhan,,Cadet Putra Pemula,pemula,individu,Klub Garuda,Jawa Tengah,Putra,Geup 4,https://youtube.com/watch?v=dQw4w9WgXcQ\nDewi Sartika,Taufik Hidayat,Junior Festival Pair,pemula,pair,Dojang Nusantara,DI Yogyakarta,Campuran,Geup 2,https://youtube.com/watch?v=dQw4w9WgXcQ`;
-    }
-    return `${getTemplateHeader()}\nReza Pahlevi,,Speed Kick On Target,prestasi,individu,Pengprov Banten,Banten,Putra,Dan I,https://youtube.com/watch?v=dQw4w9WgXcQ`;
-  };
-
-  const handleCopyTemplate = () => {
-    navigator.clipboard.writeText(getSampleData(activeImportTab));
-    setIsCopiedTemplate(true);
-    setTimeout(() => setIsCopiedTemplate(false), 2000);
-  };
-
-  const handleParseData = () => {
+  const resetModalState = () => {
+    setWorkbook(null);
+    setFileName('');
+    setSheetNames([]);
+    setSelectedSheet('ALL');
+    setPreviewAthletes([]);
     setErrorMsg('');
-    if (!rawText.trim()) {
-      setErrorMsg('Teks data CSV tidak boleh kosong.');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleClose = () => {
+    resetModalState();
+    onClose();
+  };
+
+  const handleDownloadExcelTemplate = () => {
+    const wb = XLSX.utils.book_new();
+
+    const poomsaeRows = [
+      {
+        Cabang: 'Poomsae',
+        Tipe_Poomsae: 'Recognized',
+        Nama: 'Bayu Segara',
+        Nama_Partner: '',
+        Kelompok_Usia: 'Senior',
+        Tingkatan: 'Prestasi',
+        Partisipasi: 'Individu',
+        Kontingen: 'Pengcab Bandung',
+        Provinsi: 'Jawa Barat',
+        Gender: 'Putra',
+        Sabuk: 'Dan II',
+        YouTube_URL: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        YouTube_URL_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+      },
+      {
+        Cabang: 'Poomsae',
+        Tipe_Poomsae: 'Freestyle',
+        Nama: 'Dewi Sartika',
+        Nama_Partner: 'Taufik Hidayat',
+        Kelompok_Usia: 'Junior',
+        Tingkatan: 'Prestasi',
+        Partisipasi: 'Pair',
+        Kontingen: 'Dojang Nusantara',
+        Provinsi: 'DI Yogyakarta',
+        Gender: 'Campuran',
+        Sabuk: 'Dan I',
+        YouTube_URL: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        YouTube_URL_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+      },
+    ];
+
+    const speedKickRows = [
+      {
+        Cabang: 'Speed Kicking',
+        Nama: 'Reza Pahlevi',
+        Kelompok_Usia: 'Senior',
+        Tingkatan: 'Prestasi',
+        Kontingen: 'Pengprov Banten',
+        Provinsi: 'Banten',
+        Gender: 'Putra',
+        Sabuk: 'Dan I',
+        YouTube_URL: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+      },
+      {
+        Cabang: 'Speed Kicking',
+        Nama: 'Nadia Kusuma',
+        Kelompok_Usia: 'Cadet',
+        Tingkatan: 'Pemula',
+        Kontingen: 'Dojang Garuda',
+        Provinsi: 'DKI Jakarta',
+        Gender: 'Putri',
+        Sabuk: 'Geup 3',
+        YouTube_URL: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+      },
+    ];
+
+    const wsPoomsae = XLSX.utils.json_to_sheet(poomsaeRows);
+    wsPoomsae['!cols'] = [
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 24 },
+      { wch: 22 },
+      { wch: 15 },
+      { wch: 12 },
+      { wch: 13 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 38 },
+      { wch: 38 },
+    ];
+
+    const wsSpeedKick = XLSX.utils.json_to_sheet(speedKickRows);
+    wsSpeedKick['!cols'] = [
+      { wch: 16 },
+      { wch: 24 },
+      { wch: 15 },
+      { wch: 12 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 38 },
+    ];
+
+    XLSX.utils.book_append_sheet(wb, wsPoomsae, 'Poomsae');
+    XLSX.utils.book_append_sheet(wb, wsSpeedKick, 'Speed_Kicking');
+    XLSX.writeFile(wb, 'Template_Peserta_Poomsae_SpeedKicking.xlsx');
+  };
+
+  const processExcelFile = (file: File) => {
+    setErrorMsg('');
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
+      setErrorMsg('Format file tidak didukung. Silakan unggah file Excel (.xlsx atau .xls).');
       return;
     }
 
-    try {
-      const lines = rawText.trim().split(/\r?\n/).filter(l => l.trim().length > 0);
-      if (lines.length <= 1) {
-        setErrorMsg('Data minimal harus berisi baris header dan minimal 1 baris atlet.');
-        return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const buffer = event.target?.result;
+        if (!buffer) {
+          setErrorMsg('Gagal membaca isi berkas Excel.');
+          return;
+        }
+        const wb = XLSX.read(buffer, { type: 'array' });
+        if (!wb.SheetNames || wb.SheetNames.length === 0) {
+          setErrorMsg('File Excel tidak memiliki worksheet.');
+          return;
+        }
+
+        const parsed = parseWorkbookToAthletes(wb, 'ALL', defaultBranch);
+        if (parsed.length === 0) {
+          setErrorMsg(
+            'Tidak ditemukan baris peserta yang valid. Pastikan ada kolom header "Nama" (atau "Nama_Atlet") pada baris pertama.'
+          );
+          return;
+        }
+
+        setWorkbook(wb);
+        setFileName(file.name);
+        setSheetNames(wb.SheetNames);
+        setSelectedSheet('ALL');
+        setPreviewAthletes(parsed);
+      } catch (err: unknown) {
+        setErrorMsg(
+          'Gagal membaca file Excel: ' + (err instanceof Error ? err.message : String(err))
+        );
       }
+    };
+    reader.onerror = () => {
+      setErrorMsg('Terjadi kesalahan saat membaca file dari perangkat Anda.');
+    };
+    reader.readAsArrayBuffer(file);
+  };
 
-      // Check header
-      const athletes: Athlete[] = [];
-      const dataLines = lines.slice(1);
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processExcelFile(file);
+    }
+  };
 
-      dataLines.forEach((line, idx) => {
-        // Simple CSV splitter handling basic comma separation
-        const cols = line.split(',').map(c => c.trim().replace(/^["']|["']$/g, ''));
-        const [
-          name,
-          partner,
-          catName,
-          level,
-          partType,
-          contingent,
-          province,
-          gender,
-          danLevel,
-          youtubeUrl
-        ] = cols;
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processExcelFile(file);
+    }
+  };
 
-        if (!name) return;
-
-        athletes.push({
-          id: `ath-imp-${Date.now()}-${idx}`,
-          name,
-          athlete2_name: partner || null,
-          initials: name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase(),
-          category_id: `cat-${activeImportTab}`,
-          category_name: catName || `${name} Category`,
-          category_type: activeImportTab,
-          level: (level?.toLowerCase() === 'pemula' ? 'pemula' : 'prestasi') as AthleteLevel,
-          participation_type: (partType?.toLowerCase() === 'pair' || !!partner ? 'pair' : 'individu') as ParticipationType,
-          contingent: contingent || '-',
-          province: province || '-',
-          gender: (gender === 'Putri' ? 'Putri' : gender === 'Campuran' ? 'Campuran' : 'Putra'),
-          age_group: 'Senior',
-          dan_level: danLevel || 'Dan I',
-          youtube_url: youtubeUrl || '',
-          verification_status: 'menunggu',
-          verification_notes: 'Diimpor via CSV Massal',
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        });
-      });
-
-      if (athletes.length === 0) {
-        setErrorMsg('Tidak ada baris data atlet yang valid untuk diimpor.');
-        return;
-      }
-
-      setPreviewAthletes(athletes);
-    } catch (err: unknown) {
-      setErrorMsg('Gagal memproses format CSV: ' + (err instanceof Error ? err.message : String(err)));
+  const handleReparse = (nextSheet: string, nextBranch: DefaultBranch) => {
+    setSelectedSheet(nextSheet);
+    setDefaultBranch(nextBranch);
+    if (!workbook) return;
+    const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch);
+    setPreviewAthletes(parsed);
+    if (parsed.length === 0) {
+      setErrorMsg('Sheet yang dipilih tidak memiliki baris peserta yang valid.');
+    } else {
+      setErrorMsg('');
     }
   };
 
@@ -117,140 +474,188 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
     if (previewAthletes.length === 0) return;
     dbService.bulkAddAthletes(previewAthletes);
     onSuccess(previewAthletes.length);
-    setPreviewAthletes([]);
-    setRawText('');
+    resetModalState();
     onClose();
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      setRawText(content);
-    };
-    reader.readAsText(file);
-  };
+  const poomsaeCount = previewAthletes.filter((a) => a.category_type !== 'speed_kick').length;
+  const speedKickCount = previewAthletes.filter((a) => a.category_type === 'speed_kick').length;
 
   return (
-    <Dialog open={isOpen} onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-6 rounded-3xl">
+    <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
+      <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col p-6 rounded-3xl">
         <DialogHeader className="pb-3 border-b border-gray-100">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-red-50 text-[#C8102E] flex items-center justify-center font-bold">
-              <Upload className="w-5 h-5" />
+          <div className="flex flex-wrap items-center justify-between gap-3 pr-6">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold">
+                <FileSpreadsheet className="w-5 h-5" />
+              </div>
+              <div>
+                <DialogTitle className="text-xl font-black text-gray-900">
+                  Import Data Peserta dari Excel (.xlsx / .xls)
+                </DialogTitle>
+                <DialogDescription className="text-xs text-gray-500">
+                  Mendukung file Excel 1 sheet maupun multi-sheet untuk cabang Poomsae & Speed Kicking.
+                </DialogDescription>
+              </div>
             </div>
-            <div>
-              <DialogTitle className="text-xl font-black text-gray-900">
-                Import Data Atlet dari Excel / CSV
-              </DialogTitle>
-              <DialogDescription className="text-xs text-gray-500">
-                Unggah atau tempel data atlet secara massal dengan verifikasi sebelum disimpan ke sistem.
-              </DialogDescription>
-            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleDownloadExcelTemplate}
+              className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+            >
+              <Download className="w-4 h-4 text-emerald-600" />
+              Unduh Template Excel (.xlsx)
+            </Button>
           </div>
         </DialogHeader>
 
-        {/* Import Tabs */}
-        <div className="grid grid-cols-3 gap-2 py-3 border-b border-gray-100">
-          <button
-            type="button"
-            onClick={() => { setActiveImportTab('prestasi'); setPreviewAthletes([]); }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-              activeImportTab === 'prestasi' ? 'bg-[#C8102E] text-white shadow-xs' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            1. Poomsae Prestasi
-          </button>
-          <button
-            type="button"
-            onClick={() => { setActiveImportTab('festival'); setPreviewAthletes([]); }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-              activeImportTab === 'festival' ? 'bg-[#C8102E] text-white shadow-xs' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            2. Festival & Pemula
-          </button>
-          <button
-            type="button"
-            onClick={() => { setActiveImportTab('speed_kick'); setPreviewAthletes([]); }}
-            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-              activeImportTab === 'speed_kick' ? 'bg-[#C8102E] text-white shadow-xs' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
-          >
-            3. Speed Kicking
-          </button>
+        {/* Default Branch Detection Selector */}
+        <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-gray-100">
+          <span className="text-xs font-bold text-gray-700">Deteksi Cabang Lomba:</span>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'auto', label: 'Otomatis (dari Kolom Cabang / Nama Sheet)' },
+                { id: 'poomsae', label: 'Default: Poomsae' },
+                { id: 'speed_kick', label: 'Default: Speed Kicking' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleReparse(selectedSheet, opt.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  defaultBranch === opt.id
+                    ? opt.id === 'speed_kick'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-[#C8102E] text-white shadow-xs'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {errorMsg && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-center gap-2">
+          <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-center gap-2 mt-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {previewAthletes.length === 0 ? (
-          <div className="space-y-4 py-3 flex-1 overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-gray-700">Tempel Data CSV atau Unggah Berkas:</span>
-              <div className="flex gap-2">
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  onClick={handleCopyTemplate} 
-                  className="text-xs font-bold gap-1 h-8"
-                >
-                  {isCopiedTemplate ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  {isCopiedTemplate ? 'Tersalin!' : 'Salin Contoh Template CSV'}
-                </Button>
-                <label className="cursor-pointer">
-                  <span className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-gray-300 bg-white text-xs font-bold text-gray-700 hover:bg-gray-50 shadow-xs">
-                    <FileText className="w-3.5 h-3.5 text-blue-600" /> Pilih File CSV
-                  </span>
-                  <input type="file" accept=".csv,.txt" onChange={handleFileUpload} className="hidden" />
-                </label>
+        {!workbook ? (
+          <div className="space-y-4 py-4 flex-1 overflow-y-auto">
+            {/* Drag & Drop Excel Upload Area */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all ${
+                isDragging
+                  ? 'border-emerald-500 bg-emerald-50/70'
+                  : 'border-gray-300 bg-gray-50/70 hover:border-emerald-400 hover:bg-emerald-50/30'
+              }`}
+            >
+              <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto mb-3">
+                <Upload className="w-7 h-7" />
               </div>
+              <p className="text-sm font-black text-gray-900">
+                Klik untuk memilih file Excel atau tarik & letakkan di sini
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                Format yang didukung: <strong>.xlsx</strong> dan <strong>.xls</strong> (Microsoft Excel / Google Sheets Export)
+              </p>
+              <div className="mt-4">
+                <span className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow-xs">
+                  <FileSpreadsheet className="w-4 h-4" /> Pilih File Excel (.xlsx / .xls)
+                </span>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                onChange={handleFileInputChange}
+                className="hidden"
+              />
             </div>
 
-            <textarea
-              rows={8}
-              value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              placeholder={`Tempel baris data CSV di sini, contoh:\n${getSampleData(activeImportTab)}`}
-              className="w-full font-mono text-xs p-3 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-[#C8102E] bg-gray-50 focus:bg-white"
-            />
-
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-800 space-y-1">
-              <p className="font-bold">Ketentuan Format Kolom CSV:</p>
-              <p>• <strong>Partisipasi Pair:</strong> Isi kolom <code>Nama_Partner</code> dengan nama atlet kedua. Otomatis menjadi 1 tim pair.</p>
-              <p>• <strong>Tingkatan:</strong> Isi <code>prestasi</code> atau <code>pemula</code>.</p>
-              <p>• <strong>Kategori:</strong> Prestasi / Festival / Speed Kicking.</p>
+            {/* Excel Column Guide */}
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-[11px] text-amber-900 space-y-1.5">
+              <p className="font-black text-xs">Panduan Format Data Source Excel (.xlsx / .xls):</p>
+              <p>
+                • <strong>Multi-Sheet Otomatis:</strong> Gunakan 2 sheet (misal <code>Poomsae</code> &amp; <code>Speed_Kicking</code>) atau 1 sheet dengan kolom <code>Cabang</code> (isi <code>Poomsae</code> atau <code>Speed Kicking</code>).
+              </p>
+              <p>
+                • <strong>Kolom yang Dibaca:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (untuk Pair Poomsae), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>.
+              </p>
+              <p>
+                • Klik <strong>Unduh Template Excel (.xlsx)</strong> di kanan atas untuk mendapatkan contoh file Excel siap pakai.
+              </p>
             </div>
           </div>
         ) : (
           <div className="space-y-3 py-3 flex-1 overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-emerald-700 flex items-center gap-1">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                Pratinjau: {previewAthletes.length} atlet siap diimpor ke database
-              </span>
-              <button 
-                onClick={() => setPreviewAthletes([])} 
-                className="text-xs text-gray-500 hover:text-gray-800 underline font-semibold"
-              >
-                Ubah Data CSV
-              </button>
+            {/* Uploaded Workbook Summary & Sheet Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-emerald-50 border border-emerald-200 p-3 rounded-2xl">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="font-black text-emerald-950">{fileName}</span>
+                <Badge variant="outline" className="bg-white text-[10px] font-bold">
+                  Total: {previewAthletes.length} Peserta
+                </Badge>
+                <Badge variant="outline" className="bg-red-50 border-red-200 text-[#C8102E] text-[10px] font-bold">
+                  Poomsae: {poomsaeCount}
+                </Badge>
+                <Badge variant="outline" className="bg-amber-50 border-amber-300 text-amber-800 text-[10px] font-bold">
+                  Speed Kicking: {speedKickCount}
+                </Badge>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {sheetNames.length > 1 && (
+                  <select
+                    value={selectedSheet}
+                    onChange={(e) => handleReparse(e.target.value, defaultBranch)}
+                    className="h-8 rounded-lg border border-emerald-300 bg-white px-2 text-xs font-bold text-gray-800"
+                  >
+                    <option value="ALL">Semua Sheet ({sheetNames.length})</option>
+                    {sheetNames.map((name) => (
+                      <option key={name} value={name}>
+                        Sheet: {name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={resetModalState}
+                  className="h-8 text-xs font-bold bg-white"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 mr-1" /> Ganti File Excel
+                </Button>
+              </div>
             </div>
 
-            <div className="border border-gray-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
+            {/* Preview Table */}
+            <div className="border border-gray-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-gray-100 text-gray-700 font-bold text-[10px] uppercase">
+                <thead className="bg-gray-100 text-gray-700 font-bold text-[10px] uppercase sticky top-0">
                   <tr>
                     <th className="py-2 px-3">#</th>
-                    <th className="py-2 px-3">Nama Atlet</th>
-                    <th className="py-2 px-3">Tipe</th>
+                    <th className="py-2 px-3">Nama Peserta</th>
+                    <th className="py-2 px-3">Cabang & Kelas</th>
                     <th className="py-2 px-3">Tingkatan</th>
                     <th className="py-2 px-3">Kontingen & Provinsi</th>
                     <th className="py-2 px-3">YouTube URL</th>
@@ -258,23 +663,45 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {previewAthletes.map((a, idx) => (
-                    <tr key={idx} className="hover:bg-gray-50">
+                    <tr key={a.id} className="hover:bg-gray-50">
                       <td className="py-2 px-3 font-semibold text-gray-500">{idx + 1}</td>
-                      <td className="py-2 px-3 font-bold text-gray-900">
-                        {a.name}
+                      <td className="py-2 px-3">
+                        <div className="font-bold text-gray-900">{a.name}</div>
                         {a.athlete2_name && (
-                          <span className="text-rose-600 block text-[11px] font-normal">& {a.athlete2_name}</span>
+                          <span className="text-rose-600 block text-[11px] font-semibold">
+                            &amp; {a.athlete2_name} (Pair)
+                          </span>
                         )}
+                        <span className="text-[10px] text-gray-500">
+                          {[a.age_group, a.gender, a.dan_level].filter(Boolean).join(' • ')}
+                        </span>
                       </td>
                       <td className="py-2 px-3">
-                        <Badge variant="outline" className="text-[10px] uppercase">{a.participation_type}</Badge>
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] uppercase font-black ${
+                            a.category_type === 'speed_kick'
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-red-200 bg-red-50 text-[#C8102E]'
+                          }`}
+                        >
+                          {a.category_type === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'}
+                        </Badge>
+                        <div className="text-[10px] text-gray-500 mt-0.5">{a.category_name}</div>
                       </td>
                       <td className="py-2 px-3">
-                        <Badge variant="secondary" className="text-[10px] uppercase">{a.level}</Badge>
+                        <Badge variant="secondary" className="text-[10px] uppercase">
+                          {a.level}
+                        </Badge>
                       </td>
-                      <td className="py-2 px-3 text-gray-600">{a.contingent} ({a.province})</td>
-                      <td className="py-2 px-3 text-gray-400 font-mono text-[10px] truncate max-w-[150px]">
-                        {a.youtube_url || '-'}
+                      <td className="py-2 px-3 text-gray-600">
+                        {a.contingent} ({a.province})
+                      </td>
+                      <td className="py-2 px-3 text-gray-500 font-mono text-[10px] max-w-[180px]">
+                        <div className="truncate">{a.youtube_url || '-'}</div>
+                        {a.youtube_url_2 && (
+                          <div className="truncate text-[#C8102E]">F2: {a.youtube_url_2}</div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -285,27 +712,20 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
         )}
 
         <DialogFooter className="pt-3 border-t border-gray-100 flex items-center justify-between sm:justify-between">
-          <Button variant="outline" size="sm" onClick={onClose} className="text-xs">
+          <Button type="button" variant="outline" size="sm" onClick={handleClose} className="text-xs">
             Batal
           </Button>
 
-          {previewAthletes.length === 0 ? (
-            <Button 
-              variant="default" 
-              size="sm" 
-              onClick={handleParseData} 
-              className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23]"
+          {workbook && (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={previewAthletes.length === 0}
+              onClick={handleCommitImport}
+              className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
             >
-              Proses & Tinjau Data
-            </Button>
-          ) : (
-            <Button 
-              variant="default" 
-              size="sm" 
-              onClick={handleCommitImport} 
-              className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700"
-            >
-              Simpan {previewAthletes.length} Atlet ke Database
+              Simpan {previewAthletes.length} Peserta ke Database & Firebase
             </Button>
           )}
         </DialogFooter>

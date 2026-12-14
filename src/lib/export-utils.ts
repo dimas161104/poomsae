@@ -7,8 +7,9 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
   const headers = [
     'No. Partai',
     'Arena',
+    'Cabang Lomba',
     'Babak',
-    'Kategori',
+    'Kelas / Kategori',
     'Tingkatan',
     'Tipe',
     'Nama Atlet 1',
@@ -16,7 +17,7 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
     'Kontingen',
     'Provinsi',
     'Status',
-    'Poomsae 1',
+    'Poomsae 1 / Target',
     'Poomsae 2',
     'Nilai Form 1',
     'Nilai Form 2',
@@ -27,6 +28,7 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
   const rows = matches.map(m => [
     m.match_number,
     `Lapangan ${m.arena_code}`,
+    m.category_type === 'speed_kick' ? 'SPEED KICKING' : 'POOMSAE',
     m.round.toUpperCase(),
     `"${m.category_name}"`,
     m.level.toUpperCase(),

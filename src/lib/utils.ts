@@ -95,3 +95,16 @@ export function getInitials(name: string): string {
     .toUpperCase()
     .slice(0, 2);
 }
+
+export type ArenaCode = 'A' | 'B' | 'C' | 'D';
+export const ALL_ARENA_CODES: ArenaCode[] = ['A', 'B', 'C', 'D'];
+
+export function getActiveArenaCodes(arenaCount?: number): ArenaCode[] {
+  const count = Math.max(1, Math.min(ALL_ARENA_CODES.length, Math.round(Number(arenaCount) || 3)));
+  return ALL_ARENA_CODES.slice(0, count);
+}
+
+export function buildArenaNames(arenaCount?: number): string[] {
+  return getActiveArenaCodes(arenaCount).map((code) => `Lapangan ${code}`);
+}
+

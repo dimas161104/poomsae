@@ -107,6 +107,7 @@ export interface Athlete {
   gender: 'Putra' | 'Putri' | 'Campuran' | null;
   dan_level: string | null;
   youtube_url: string | null;
+  youtube_url_2?: string | null;
   verification_status: VerificationStatus;
   verification_notes: string | null;
   created_at: string;

@@ -231,6 +231,203 @@ export function processCutoffAndGenerateFinals(
   };
 }
 
+export type PoomsaeStyle = 'Recognized' | 'Freestyle';
+export type PoomsaeTypeLabel =
+  | 'Recognized Individu'
+  | 'Recognized Pair'
+  | 'Freestyle Individu'
+  | 'Freestyle Pair';
+
+export interface PrestasiBracketClass {
+  key: string;
+  className: string;
+  ageGroup: string;
+  gender: 'Putra' | 'Putri' | 'Campuran';
+  poomsaeStyle: PoomsaeStyle;
+  participationType: 'individu' | 'pair';
+  poomsaeType: PoomsaeTypeLabel;
+  athletes: Athlete[];
+  initialRound: 'penyisihan' | 'final';
+  isDirectFinal: boolean;
+}
+
+const AGE_GROUP_ORDER: Record<string, number> = {
+  'pra-cadet': 1,
+  'pracadet': 1,
+  'cadet': 2,
+  'junior': 3,
+  'senior': 4,
+  'under 30': 4,
+  'over 30': 5,
+  'master': 6,
+};
+
+const GENDER_ORDER: Record<string, number> = {
+  Putra: 1,
+  Putri: 2,
+  Campuran: 3,
+};
+
+const POOMSAE_TYPE_ORDER: Record<PoomsaeTypeLabel, number> = {
+  'Recognized Individu': 1,
+  'Recognized Pair': 2,
+  'Freestyle Individu': 3,
+  'Freestyle Pair': 4,
+};
+
+export function getPoomsaeStyle(categoryName?: string | null): PoomsaeStyle {
+  return (categoryName || '').toLowerCase().includes('freestyle') ? 'Freestyle' : 'Recognized';
+}
+
+export function getPoomsaeTypeLabel(
+  participationType: 'individu' | 'pair',
+  categoryName?: string | null
+): PoomsaeTypeLabel {
+  const style = getPoomsaeStyle(categoryName);
+  const format = participationType === 'pair' ? 'Pair' : 'Individu';
+  return `${style} ${format}` as PoomsaeTypeLabel;
+}
+
+/**
+ * Prestasi Poomsae Grouping Logic:
+ * Groups Prestasi Poomsae athletes by:
+ *   1. Kelompok Usia (age_group)
+ *   2. Jenis Kelamin (gender)
+ *   3. Tipe Poomsae (Recognized/Freestyle + Individu/Pair)
+ * Applies WT rule per class: <= 8 athletes -> direct Final; > 8 athletes -> Penyisihan -> Top 8 Final.
+ */
+export function groupPrestasiAthletes(athletes: Athlete[]): PrestasiBracketClass[] {
+  const eligible = athletes.filter(
+    (a) =>
+      a.level === 'prestasi' &&
+      a.category_type !== 'speed_kick' &&
+      a.verification_status !== 'ditolak'
+  );
+
+  const map = new Map<string, PrestasiBracketClass>();
+
+  for (const ath of eligible) {
+    const ageGroup = (ath.age_group || 'Senior').trim();
+    const gender: 'Putra' | 'Putri' | 'Campuran' =
+      ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
+    const poomsaeStyle = getPoomsaeStyle(ath.category_name);
+    const participationType: 'individu' | 'pair' =
+      ath.participation_type === 'pair' ? 'pair' : 'individu';
+    const poomsaeType = getPoomsaeTypeLabel(participationType, ath.category_name);
+
+    const key = `${ageGroup.toLowerCase()}|${gender}|${poomsaeType}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.athletes.push(ath);
+    } else {
+      map.set(key, {
+        key,
+        className: `${ageGroup} • ${gender} • ${poomsaeType}`,
+        ageGroup,
+        gender,
+        poomsaeStyle,
+        participationType,
+        poomsaeType,
+        athletes: [ath],
+        initialRound: 'final',
+        isDirectFinal: true,
+      });
+    }
+  }
+
+  const classes = Array.from(map.values()).map((cls) => {
+    const isDirectFinal = cls.athletes.length <= 8;
+    return {
+      ...cls,
+      isDirectFinal,
+      initialRound: isDirectFinal ? ('final' as const) : ('penyisihan' as const),
+    };
+  });
+
+  classes.sort((a, b) => {
+    const ageDiff =
+      (AGE_GROUP_ORDER[a.ageGroup.toLowerCase()] ?? 99) -
+      (AGE_GROUP_ORDER[b.ageGroup.toLowerCase()] ?? 99);
+    if (ageDiff !== 0) return ageDiff;
+
+    const genderDiff = (GENDER_ORDER[a.gender] ?? 99) - (GENDER_ORDER[b.gender] ?? 99);
+    if (genderDiff !== 0) return genderDiff;
+
+    return (POOMSAE_TYPE_ORDER[a.poomsaeType] ?? 99) - (POOMSAE_TYPE_ORDER[b.poomsaeType] ?? 99);
+  });
+
+  return classes;
+}
+
+/**
+ * Runs WT Top-8 Cut-Off independently per Prestasi class (age_group + gender + poomsaeType)
+ * so athletes from different age groups, genders, or Poomsae types are never mixed in Finals.
+ */
+export function processCutoffByPrestasiClass(
+  arenaMatches: Match[],
+  settings: TournamentSettings,
+  startingMatchNumber: number = 300
+): {
+  advancedMatches: Match[];
+  processedClasses: string[];
+} {
+  const prelimMatches = arenaMatches.filter(
+    (m) =>
+      m.category_type !== 'speed_kick' &&
+      m.level === 'prestasi' &&
+      m.round === 'penyisihan' &&
+      m.status === 'selesai' &&
+      (m.final_score ?? 0) > 0
+  );
+
+  // Fallback: if no matches explicitly marked 'penyisihan', check completed prestasi matches
+  const sourceMatches =
+    prelimMatches.length > 0
+      ? prelimMatches
+      : arenaMatches.filter(
+          (m) =>
+            m.category_type !== 'speed_kick' &&
+            m.level === 'prestasi' &&
+            m.status === 'selesai' &&
+            (m.final_score ?? 0) > 0
+        );
+
+  const grouped = new Map<string, { label: string; matches: Match[] }>();
+  for (const m of sourceMatches) {
+    const ageGroup = (m.athlete?.age_group || 'Senior').trim();
+    const gender = m.athlete?.gender || 'Putra';
+    const poomsaeType = getPoomsaeTypeLabel(m.participation_type, m.category_name);
+    const label = `${ageGroup} • ${gender} • ${poomsaeType}`;
+    const key = label.toLowerCase();
+    const bucket = grouped.get(key);
+    if (bucket) {
+      bucket.matches.push(m);
+    } else {
+      grouped.set(key, { label, matches: [m] });
+    }
+  }
+
+  const advancedMatches: Match[] = [];
+  const processedClasses: string[] = [];
+  let nextMatchNum = startingMatchNumber;
+
+  for (const { label, matches: classMatches } of grouped.values()) {
+    const result = processCutoffAndGenerateFinals(classMatches, settings, nextMatchNum);
+    if (result.advancedMatches.length > 0) {
+      result.advancedMatches.forEach((fm) => {
+        advancedMatches.push({
+          ...fm,
+          group_name: label.slice(0, 120),
+        });
+      });
+      nextMatchNum += result.advancedMatches.length;
+      processedClasses.push(label);
+    }
+  }
+
+  return { advancedMatches, processedClasses };
+}
+
 /**
  * Pemula / Festival Grouping Logic:
  * Divides pemula athletes into groups of 3 (or 4 if remainder).
@@ -261,6 +458,58 @@ export function groupPemulaAthletes(athletes: Athlete[]): {
   }
 
   return groups;
+}
+
+export interface SpeedKickBracketClass {
+  key: string;
+  className: string;
+  ageGroup: string;
+  gender: 'Putra' | 'Putri' | 'Campuran';
+  level: 'pemula' | 'prestasi';
+  athletes: Athlete[];
+}
+
+export function groupSpeedKickAthletes(athletes: Athlete[]): SpeedKickBracketClass[] {
+  const eligible = athletes.filter(
+    (a) => a.category_type === 'speed_kick' && a.verification_status !== 'ditolak'
+  );
+
+  const map = new Map<string, SpeedKickBracketClass>();
+  for (const ath of eligible) {
+    const ageGroup = (ath.age_group || 'Senior').trim();
+    const gender: 'Putra' | 'Putri' | 'Campuran' =
+      ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
+    const level: 'pemula' | 'prestasi' = ath.level === 'pemula' ? 'pemula' : 'prestasi';
+    const levelLabel = level === 'pemula' ? 'Pemula' : 'Prestasi';
+    const key = `sk|${ageGroup.toLowerCase()}|${gender}|${level}`;
+
+    const existing = map.get(key);
+    if (existing) {
+      existing.athletes.push(ath);
+    } else {
+      map.set(key, {
+        key,
+        className: `Speed Kicking • ${ageGroup} • ${gender} • ${levelLabel}`,
+        ageGroup,
+        gender,
+        level,
+        athletes: [ath],
+      });
+    }
+  }
+
+  const classes = Array.from(map.values());
+  classes.sort((a, b) => {
+    const ageDiff =
+      (AGE_GROUP_ORDER[a.ageGroup.toLowerCase()] ?? 99) -
+      (AGE_GROUP_ORDER[b.ageGroup.toLowerCase()] ?? 99);
+    if (ageDiff !== 0) return ageDiff;
+    const genderDiff = (GENDER_ORDER[a.gender] ?? 99) - (GENDER_ORDER[b.gender] ?? 99);
+    if (genderDiff !== 0) return genderDiff;
+    return a.level === b.level ? 0 : a.level === 'prestasi' ? -1 : 1;
+  });
+
+  return classes;
 }
 
 export function determinePemulaMedal(rank: number): {

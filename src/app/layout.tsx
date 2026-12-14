@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { FirebaseProvider } from "@/components/shared/firebase-provider";
 
 export const metadata: Metadata = {
   title: "Poomsae Online - Digital Tournament Scoring System",
@@ -23,7 +24,7 @@ export default function RootLayout({
         />
       </head>
       <body className="font-sans antialiased bg-background text-foreground">
-        {children}
+        <FirebaseProvider>{children}</FirebaseProvider>
       </body>
     </html>
   );

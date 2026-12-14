@@ -1,48 +1,99 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { 
-  Trophy, Monitor, Maximize2, Download, Video, 
-  Award, CheckCircle, Shield, Wifi, RefreshCw, Home, LogOut, ArrowLeft, Zap
+import {
+  Maximize2,
+  Minimize2,
+  Download,
+  LogOut,
+  ArrowLeft,
+  Trophy,
+  Tv,
 } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { formatScore, formatScore2 } from '@/lib/utils';
+import { getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
 import { dbService } from '@/lib/db-service';
-import { Match, TournamentSettings, ScoreDetail } from '@/types/database';
+import { clearAllSessions, getRoleSession } from '@/lib/session';
+import { useFirebaseAuth } from '@/components/shared/firebase-provider';
+import {
+  Athlete,
+  Judge,
+  Match,
+  SpeedKickScoreDetail,
+  TournamentSettings,
+} from '@/types/database';
 import { calculateFormScore } from '@/lib/bracket-logic';
 import { printRecapSheet } from '@/lib/export-utils';
 
+function formatRoundLabel(round?: Match['round']): string {
+  if (round === 'final') return 'Final';
+  if (round === 'penyisihan') return 'Penyisihan';
+  if (round === 'grup') return 'Grup';
+  return 'Final';
+}
+
+function formatPresentationValue(val: number): string {
+  const roundedHundredths = Math.round(val * 100);
+  if (roundedHundredths % 10 === 0) {
+    return val.toFixed(1);
+  }
+  return val.toFixed(2);
+}
+
 export default function MediaProjectorPage() {
   const router = useRouter();
-  const [selectedArena, setSelectedArena] = useState<'A' | 'B' | 'C'>('A');
+  const { signOutFirebase } = useFirebaseAuth();
+  const [selectedArena, setSelectedArena] = useState<ArenaCode>('A');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
-  const [currentMatch, setCurrentMatch] = useState<Match | undefined>(dbService.getCurrentMatch('A'));
-  const [arenaMatches, setArenaMatches] = useState<Match[]>(dbService.getMatches('A'));
+  const [viewMode, setViewMode] = useState<'scoreboard' | 'standings'>('scoreboard');
+  const [settings, setSettings] = useState<TournamentSettings>(() => dbService.getSettings());
+  const [currentMatch, setCurrentMatch] = useState<Match | undefined>(() =>
+    dbService.getCurrentMatch('A')
+  );
+  const [arenaMatches, setArenaMatches] = useState<Match[]>(() => dbService.getMatches('A'));
+  const [athletesList, setAthletesList] = useState<Athlete[]>(() => dbService.getAthletes());
+  const [judgesList, setJudgesList] = useState<Judge[]>(() => dbService.getJudges());
+  const [highlightedJudges, setHighlightedJudges] = useState<Record<string, boolean>>({});
+  const [scorePulse, setScorePulse] = useState(false);
+  const prevScoreSnapshotRef = useRef<{
+    contextKey: string;
+    signatures: Record<string, string>;
+  }>({ contextKey: '', signatures: {} });
+  const activeArenas = getActiveArenaCodes(settings.arena_count);
 
-  // Sync with cookie session on mount if arena specified
+  // Sync with media session on mount if arena specified
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      const match = document.cookie.match(/monitor_session=([^;]+)/);
-      if (match) {
-        try {
-          const sess = JSON.parse(decodeURIComponent(match[1]));
-          if (sess.arena) setSelectedArena(sess.arena);
-        } catch {}
-      }
+    const sess = getRoleSession('media');
+    if (sess?.arena) {
+      const targetArena = sess.arena;
+      queueMicrotask(() => setSelectedArena(targetArena));
     }
+  }, []);
+
+  // Track browser fullscreen state (including Esc key exit)
+  useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
   // Subscribe to real-time database updates
   useEffect(() => {
     const handleSync = () => {
-      setSettings(dbService.getSettings());
-      setCurrentMatch(dbService.getCurrentMatch(selectedArena));
-      setArenaMatches(dbService.getMatches(selectedArena));
+      const latestSettings = dbService.getSettings();
+      setSettings(latestSettings);
+      const validArenas = getActiveArenaCodes(latestSettings.arena_count);
+      const effectiveArena = validArenas.includes(selectedArena) ? selectedArena : validArenas[0];
+      if (effectiveArena !== selectedArena) {
+        setSelectedArena(effectiveArena);
+      }
+      setCurrentMatch(dbService.getCurrentMatch(effectiveArena));
+      setArenaMatches(dbService.getMatches(effectiveArena));
+      setAthletesList(dbService.getAthletes());
+      setJudgesList(dbService.getJudges());
     };
 
     handleSync();
@@ -50,411 +101,496 @@ export default function MediaProjectorPage() {
     return () => unsub();
   }, [selectedArena]);
 
-  // Toggle Fullscreen
+  // Dedicated single-document Firestore listener for the currently projected match
+  // so every judge's submission pushes directly to the Media screen in real time
+  const currentMatchId = currentMatch?.id;
+  useEffect(() => {
+    if (!currentMatchId) return;
+    const unsubDoc = dbService.watchMatchRealtime(currentMatchId);
+    return () => unsubDoc();
+  }, [currentMatchId]);
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
-    } else {
-      if (document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-        setIsFullscreen(false);
-      }
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
     }
   };
 
-  const handleLogout = () => {
-    document.cookie = 'monitor_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-    document.cookie = 'user_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  const handleLogout = async () => {
+    clearAllSessions();
+    await signOutFirebase();
     router.push('/login');
   };
 
-  // Form score details calculation for active match
-  const form1Result = calculateFormScore(currentMatch?.scores?.form1_scores || {}, settings);
-  const form2Result = calculateFormScore(currentMatch?.scores?.form2_scores || {}, settings);
-
-  // Judge panel items
-  const judgesCount = settings.judges_per_session || 3;
-  const positions = Array.from({ length: judgesCount }, (_, i) => `J${i + 1}`);
-
-  // Top standings for this arena
-  const completedStandings = arenaMatches
-    .filter(m => (m.final_score ?? 0) > 0)
-    .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0))
-    .slice(0, 5);
+  const activeAthlete = currentMatch
+    ? athletesList.find((a) => a.id === currentMatch.athlete_id) || currentMatch.athlete
+    : undefined;
 
   const isSpeedKick = currentMatch?.category_type === 'speed_kick';
+  const activeForm: 1 | 2 = currentMatch?.active_form === 2 ? 2 : 1;
 
-  // Check if all required judges have submitted
-  const submittedJudges = !isSpeedKick
-    ? Object.keys(currentMatch?.scores?.form1_scores || {})
-    : Object.keys(currentMatch?.scores?.speed_kick_scores || {});
-  const allJudgesSubmitted = submittedJudges.length >= judgesCount;
-  const pendingJudgesCount = judgesCount - submittedJudges.length;
+  // Calculate active form scores
+  const form1Result = calculateFormScore(currentMatch?.scores?.form1_scores || {}, settings);
+  const form2Result = calculateFormScore(currentMatch?.scores?.form2_scores || {}, settings);
+  const activeFormResult = activeForm === 2 ? form2Result : form1Result;
+  const speedKickScores: Record<string, SpeedKickScoreDetail> =
+    currentMatch?.scores?.speed_kick_scores || {};
 
-  // Speed Kick details per judge
-  const speedKickScores = currentMatch?.scores?.speed_kick_scores || {};
+  // Determine judge positions to show (respects settings.judges_per_session and any submitted J4/J5)
+  const configuredJudges = settings.judges_per_session === 5 ? 5 : 3;
+  const submittedPositions = isSpeedKick
+    ? Object.keys(speedKickScores)
+    : Object.keys(activeFormResult.details);
+  const maxSubmittedIdx = submittedPositions.reduce((max, pos) => {
+    const num = parseInt(pos.replace(/^J/i, ''), 10);
+    return Number.isFinite(num) ? Math.max(max, num) : max;
+  }, 0);
+  const judgesCount = Math.max(configuredJudges, maxSubmittedIdx > 3 ? 5 : 0);
+  const positions = Array.from({ length: judgesCount }, (_, i) => `J${i + 1}`);
+
+  // Compute main big green score (formatted to 2 decimals like 0.00 in the broadcast scoreboard)
+  let mainScoreDisplay = '0.00';
+  if (currentMatch) {
+    if (isSpeedKick) {
+      const speedList = Object.values(speedKickScores);
+      if (speedList.length > 0) {
+        const avgPts =
+          currentMatch.speed_kick_total_points ??
+          speedList.reduce((acc, s) => acc + (s?.total_points || 0), 0) / speedList.length;
+        mainScoreDisplay = avgPts.toFixed(2);
+      } else if (
+        currentMatch.speed_kick_total_points !== null &&
+        currentMatch.speed_kick_total_points !== undefined
+      ) {
+        mainScoreDisplay = currentMatch.speed_kick_total_points.toFixed(2);
+      }
+    } else {
+      const activeSubmittedCount = Object.keys(activeFormResult.details).length;
+      if (activeSubmittedCount > 0) {
+        mainScoreDisplay = activeFormResult.averageScore.toFixed(2);
+      } else if (
+        currentMatch.final_score !== null &&
+        currentMatch.final_score !== undefined &&
+        currentMatch.final_score > 0
+      ) {
+        mainScoreDisplay = currentMatch.final_score.toFixed(2);
+      }
+    }
+  }
+
+  // Detect live per-judge score arrivals and trigger brief visual feedback on the updated row & total score
+  const liveScoreKey = currentMatch
+    ? isSpeedKick
+      ? Object.entries(speedKickScores)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([pos, d]) => `${pos}:${d?.submitted_at || ''}:${d?.total_points ?? 0}`)
+          .join('|')
+      : Object.entries(activeFormResult.details)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(
+            ([pos, d]) =>
+              `${pos}:${d?.submitted_at || ''}:${d?.accuracy ?? 0}:${d?.presentation_total ?? 0}`
+          )
+          .join('|')
+    : '';
+
+  useEffect(() => {
+    const contextKey = `${currentMatchId || 'none'}:${activeForm}:${isSpeedKick ? 'sk' : 'pm'}`;
+    const currentSignatures: Record<string, string> = {};
+    if (liveScoreKey) {
+      liveScoreKey.split('|').forEach((entry) => {
+        const idx = entry.indexOf(':');
+        if (idx > 0) {
+          currentSignatures[entry.slice(0, idx)] = entry.slice(idx + 1);
+        }
+      });
+    }
+
+    const prev = prevScoreSnapshotRef.current;
+    if (prev.contextKey !== contextKey) {
+      prevScoreSnapshotRef.current = { contextKey, signatures: currentSignatures };
+      return;
+    }
+
+    const newlyUpdated: string[] = [];
+    for (const [pos, sig] of Object.entries(currentSignatures)) {
+      if (prev.signatures[pos] !== sig) {
+        newlyUpdated.push(pos);
+      }
+    }
+
+    prevScoreSnapshotRef.current = { contextKey, signatures: currentSignatures };
+
+    if (newlyUpdated.length === 0) return;
+
+    const highlightTimer = window.setTimeout(() => {
+      setHighlightedJudges((curr) => {
+        const next = { ...curr };
+        newlyUpdated.forEach((pos) => {
+          next[pos] = true;
+        });
+        return next;
+      });
+      setScorePulse(true);
+    }, 0);
+
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedJudges((curr) => {
+        const next = { ...curr };
+        newlyUpdated.forEach((pos) => {
+          delete next[pos];
+        });
+        return next;
+      });
+      setScorePulse(false);
+    }, 1100);
+
+    return () => {
+      window.clearTimeout(highlightTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [currentMatchId, activeForm, isSpeedKick, liveScoreKey]);
+
+  // Build top red banner text: "CATEGORY | Round | Act X"
+  const categoryTitle = (
+    currentMatch?.group_name ||
+    currentMatch?.category_name ||
+    `LAPANGAN ${selectedArena}`
+  ).toUpperCase();
+  const roundLabel = formatRoundLabel(currentMatch?.round);
+  const actLabel = isSpeedKick ? 'Speed Kick' : `Act ${activeForm}`;
+  const topBannerText = currentMatch
+    ? `${categoryTitle} | ${roundLabel} | ${actLabel}`
+    : `LAPANGAN ${selectedArena} | MENUNGGU PARTAI`;
+
+  // Athlete display name & contingent
+  const athleteDisplayName = activeAthlete
+    ? activeAthlete.athlete2_name
+      ? `${activeAthlete.name} & ${activeAthlete.athlete2_name}`.toUpperCase()
+      : activeAthlete.name.toUpperCase()
+    : 'MENUNGGU ATLET';
+  const contingentDisplay = (
+    activeAthlete?.contingent ||
+    activeAthlete?.province ||
+    settings.organizer ||
+    '-'
+  ).toUpperCase();
+
+  // Referee names footer line (matches "Referee : Name 1 | Name 2 | ...")
+  const arenaJudges = judgesList.filter(
+    (j) => j.assigned_arena === selectedArena && !j.is_backup && j.status === 'active'
+  );
+  const fallbackJudges = judgesList.filter((j) => !j.is_backup && j.status === 'active');
+  const refereeNames = positions.map((pos) => {
+    const submittedName = isSpeedKick
+      ? speedKickScores[pos]?.judge_name
+      : activeFormResult.details[pos]?.judge_name;
+    if (submittedName && !submittedName.startsWith('Juri (')) {
+      return submittedName;
+    }
+    const matchedArenaJudge = arenaJudges.find((j) => j.position === pos);
+    if (matchedArenaJudge) return matchedArenaJudge.name;
+    const matchedAnyJudge = fallbackJudges.find((j) => j.position === pos);
+    if (matchedAnyJudge) return matchedAnyJudge.name;
+    return submittedName || pos;
+  });
+
+  // Top standings for standings view
+  const completedStandings = arenaMatches
+    .filter((m) => (m.final_score ?? 0) > 0)
+    .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0))
+    .slice(0, 10);
 
   return (
-    <div className="min-h-screen bg-[#F7F7FB] flex flex-col justify-between">
-      {/* Top Media Bar */}
-      <div className="bg-white border-b border-gray-200 px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs no-print">
-        <div className="flex items-center gap-4">
-          <Link href="/" className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-[#C8102E] bg-gray-100 px-3 py-1.5 rounded-lg transition-colors">
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Beranda</span>
-          </Link>
+    <div className="min-h-screen h-screen bg-black text-white flex flex-col overflow-hidden select-none">
+      {/* Slim dark operator bar — hidden automatically in Fullscreen so projection is 100% pure */}
+      {!isFullscreen && (
+        <header className="shrink-0 bg-neutral-950 border-b border-neutral-800 px-3 sm:px-5 h-11 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-bold text-neutral-300 hover:text-white bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Beranda</span>
+            </Link>
 
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-[#C8102E] flex items-center justify-center text-white font-black">
-              <Trophy className="h-5 w-5" />
+            <div className="flex items-center bg-neutral-900 p-0.5 rounded-md border border-neutral-800">
+              {activeArenas.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setSelectedArena(code)}
+                  className={`px-2.5 h-6 rounded text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    selectedArena === code
+                      ? 'bg-[#E51E0E] text-white'
+                      : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  Lap {code}
+                </button>
+              ))}
             </div>
-            <div>
-              <h1 className="text-base font-black text-gray-900 leading-tight">
-                LAYAR PROYEKTOR / LCD PSS ARENA
-              </h1>
-              <p className="text-xs text-gray-500 font-semibold">Tampilan Resmi Penonton & Tim Official (Real-time Live Sync)</p>
-            </div>
-          </div>
-        </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex bg-gray-100 p-1 rounded-xl">
-            {(['A', 'B', 'C'] as const).map(code => (
+            <div className="flex items-center bg-neutral-900 p-0.5 rounded-md border border-neutral-800">
               <button
-                key={code}
-                onClick={() => setSelectedArena(code)}
-                className={`px-4 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                  selectedArena === code ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                type="button"
+                onClick={() => setViewMode('scoreboard')}
+                className={`px-2.5 h-6 rounded text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  viewMode === 'scoreboard'
+                    ? 'bg-neutral-700 text-white'
+                    : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                Lapangan {code}
+                <Tv className="h-3 w-3" />
+                <span>Papan Nilai</span>
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setViewMode('standings')}
+                className={`px-2.5 h-6 rounded text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  viewMode === 'standings'
+                    ? 'bg-neutral-700 text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Trophy className="h-3 w-3" />
+                <span>Klasemen</span>
+              </button>
+            </div>
           </div>
 
-          <Button variant="outline" size="sm" onClick={toggleFullscreen} className="gap-2 font-bold cursor-pointer">
-            <Maximize2 className="h-4 w-4" /> {isFullscreen ? 'Keluar Fullscreen' : 'Layar Penuh (F11)'}
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="h-7 px-2.5 rounded-md bg-neutral-900 hover:bg-neutral-800 text-neutral-200 border border-neutral-700 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">Layar Penuh</span>
+            </button>
 
-          <Button 
-            variant="default" 
-            size="sm" 
-            onClick={() => printRecapSheet(arenaMatches, settings, selectedArena)} 
-            className="gap-2 font-bold bg-[#C8102E] cursor-pointer"
-          >
-            <Download className="h-4 w-4" /> Cetak Lembar Skor
-          </Button>
+            <button
+              type="button"
+              onClick={() => printRecapSheet(arenaMatches, settings, selectedArena)}
+              className="h-7 px-2.5 rounded-md bg-[#E51E0E] hover:bg-[#c5180a] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Cetak Skor</span>
+            </button>
 
-          <button
-            onClick={handleLogout}
-            className="h-9 px-3 rounded-xl bg-red-50 text-red-700 hover:bg-red-100 transition-colors flex items-center gap-1.5 text-xs font-bold cursor-pointer border border-red-200"
-            title="Keluar"
-          >
-            <LogOut className="h-3.5 w-3.5 text-red-600" />
-            <span>Keluar</span>
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="h-7 px-2.5 rounded-md bg-neutral-900 hover:bg-red-950 text-neutral-300 hover:text-red-300 border border-neutral-800 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Keluar"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Keluar</span>
+            </button>
+          </div>
+        </header>
+      )}
 
-      {/* Main Projector Content */}
-      <div className="flex-1 p-4 md:p-6 w-full space-y-5">
-        {/* Tournament & Arena Header */}
-        <div className="bg-[#2A2F3A] text-white p-6 rounded-3xl shadow-xl flex flex-wrap items-center justify-between gap-4 border-b-4 border-[#C8102E]">
-          <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-[#C8102E] flex items-center justify-center text-2xl font-black shadow-lg">
-              {selectedArena}
+      {/* ==================================================================== */}
+      {/* SCOREBOARD MODE — OFFICIAL BROADCAST / ARENA LED SCOREBOARD LAYOUT   */}
+      {/* ==================================================================== */}
+      {viewMode === 'scoreboard' ? (
+        <main className="flex-1 bg-black flex flex-col justify-center px-[4vw] py-[3.5vh] overflow-hidden">
+          <div className="w-full max-w-[1680px] mx-auto flex flex-col gap-[1.8vh] flex-1 max-h-[82vh] justify-center">
+            {/* 1. TOP RED CATEGORY / ROUND / ACT BAR */}
+            <div className="w-full rounded-full bg-[#E51E0E] px-6 py-[1.1vh] text-center shadow-sm">
+              <h1 className="text-white font-semibold tracking-wide text-[clamp(0.95rem,1.9vw,1.9rem)] leading-tight truncate">
+                {topBannerText}
+              </h1>
             </div>
-            <div>
-              <Badge variant="default" className="bg-[#C8102E] text-xs uppercase px-3 py-1 font-black mb-1">
-                LAPANGAN {selectedArena} • OFFICIAL WT PSS SCORING ENGINE
-              </Badge>
-              <h2 className="text-2xl font-black tracking-tight">{settings.name}</h2>
-              <p className="text-xs text-gray-400 font-semibold mt-0.5">
-                {settings.location} • {settings.organizer}
+
+            {/* 2. TWO-COLUMN MAIN SCOREBOARD BODY */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-[1.6vw] items-stretch flex-1 min-h-0">
+              {/* LEFT PANEL: J1..Jn SCORES (Yellow label | Red Accuracy | Blue Presentation) */}
+              <div className="lg:col-span-4 xl:col-span-3 flex flex-col justify-stretch overflow-hidden">
+                {positions.map((pos, idx) => {
+                  const detail = activeFormResult.details[pos];
+                  const speedDetail = speedKickScores[pos];
+                  const isCutoff = !isSpeedKick && Boolean(detail?.is_highest || detail?.is_lowest);
+                  const isOddRow = idx % 2 === 0;
+
+                  const redValue = isSpeedKick
+                    ? speedDetail
+                      ? String(speedDetail.body_kicks)
+                      : '0'
+                    : detail
+                      ? detail.accuracy.toFixed(1)
+                      : '0.0';
+
+                  const blueValue = isSpeedKick
+                    ? speedDetail
+                      ? String(speedDetail.head_kicks + speedDetail.spin_head_kicks)
+                      : '0'
+                    : detail
+                      ? formatPresentationValue(detail.presentation_total)
+                      : '0.0';
+
+                  const isHighlighted = Boolean(highlightedJudges[pos]);
+
+                  return (
+                    <div
+                      key={pos}
+                      className={`flex-1 grid grid-cols-[1fr_1.15fr_1.15fr] items-center px-[1.4vw] py-[1vh] transition-all duration-300 ${
+                        isHighlighted
+                          ? 'bg-[#1f3b1f] ring-2 ring-inset ring-[#22C55E]'
+                          : isOddRow
+                            ? 'bg-[#333333]'
+                            : 'bg-[#0F0F0F]'
+                      }`}
+                    >
+                      <span className="font-bold text-[#F5F500] text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight">
+                        {pos}
+                      </span>
+
+                      <span
+                        className={`font-bold text-[#FF1A1A] text-right tabular-nums text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight transition-transform duration-300 ${
+                          isCutoff ? 'line-through opacity-55' : ''
+                        } ${isHighlighted ? 'scale-105' : ''}`}
+                      >
+                        {redValue}
+                      </span>
+
+                      <span
+                        className={`font-bold text-[#1A53FF] text-right tabular-nums text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight transition-transform duration-300 ${
+                          isCutoff ? 'line-through opacity-55' : ''
+                        } ${isHighlighted ? 'scale-105' : ''}`}
+                      >
+                        {blueValue}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* RIGHT PANEL: ATHLETE CAPSULE + CONTINGENT CAPSULE + GIANT GREEN SCORE */}
+              <div className="lg:col-span-8 xl:col-span-9 flex flex-col min-h-0">
+                {/* Athlete Name Pill (Dark Steel Blue bg, Yellow text) */}
+                <div className="w-full rounded-full bg-[#243946] px-8 py-[1.4vh] text-center">
+                  <div className="text-[#F4EE26] font-semibold uppercase tracking-wide text-[clamp(1.35rem,3.1vw,3.3rem)] leading-tight truncate">
+                    {athleteDisplayName}
+                  </div>
+                </div>
+
+                {/* Contingent / Club Pill (Dark Olive-Charcoal bg, White text) */}
+                <div className="w-full rounded-full bg-[#2B2F21] px-8 py-[1.1vh] text-center mt-[1.1vh]">
+                  <div className="text-white font-medium uppercase tracking-wide text-[clamp(1.05rem,2.4vw,2.5rem)] leading-tight truncate">
+                    {contingentDisplay}
+                  </div>
+                </div>
+
+                {/* Giant Bright Green Final Score */}
+                <div className="flex-1 flex items-center justify-center min-h-[160px]">
+                  <div
+                    className={`font-bold text-[#1DB900] tabular-nums leading-none tracking-tight text-[clamp(6rem,18vw,17.5rem)] transition-transform duration-300 ${
+                      scorePulse ? 'scale-105 brightness-110' : 'scale-100'
+                    }`}
+                  >
+                    {mainScoreDisplay}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. BOTTOM GREEN REFEREE LINE */}
+            <div className="w-full text-center pt-[0.6vh]">
+              <p className="text-[#22C55E] font-medium tracking-wide text-[clamp(0.85rem,1.45vw,1.45rem)] leading-snug truncate">
+                Referee : {refereeNames.join(' | ')}
               </p>
             </div>
           </div>
+        </main>
+      ) : (
+        /* ================================================================== */
+        /* STANDINGS MODE — DARK HIGH-CONTRAST KLASEMEN LAPANGAN              */
+        /* ================================================================== */
+        <main className="flex-1 bg-black p-6 overflow-y-auto">
+          <div className="max-w-6xl mx-auto space-y-4">
+            <div className="rounded-full bg-[#E51E0E] px-6 py-2.5 text-center">
+              <h2 className="text-white font-bold text-lg tracking-wide uppercase">
+                KLASEMEN SEMENTARA · LAPANGAN {selectedArena} · {settings.name}
+              </h2>
+            </div>
 
-          <div className="text-right">
-            <Badge variant="success" className="text-xs px-3 py-1 font-bold">
-              ✓ VERIFIED OFFICIAL RESULT
-            </Badge>
-            <p className="text-[11px] text-gray-400 mt-1 font-mono">
-              SESSION: ARENA{selectedArena}-MATCH#{currentMatch?.match_number || '00'}
-            </p>
-          </div>
-        </div>
-
-        {/* Current Performing Athlete & Official Score Banner */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-          {/* Athlete Profile (Left) */}
-          <Card className="rounded-3xl border-2 border-gray-200 shadow-md">
-            <CardContent className="p-6 space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="destructive" className="bg-[#C8102E]">PARTAI #{currentMatch?.match_number || '-'}</Badge>
-                <Badge variant="secondary">{currentMatch?.athlete?.province || '-'}</Badge>
-                {currentMatch?.participation_type === 'pair' && (
-                  <Badge variant="default" className="bg-rose-600">PAIR (BERPASANGAN)</Badge>
-                )}
-              </div>
-
-              <div>
-                <h3 className="text-3xl font-black text-gray-900 leading-tight">
-                  {currentMatch?.athlete?.name || 'Menunggu Partai...'}
-                </h3>
-                {currentMatch?.athlete?.athlete2_name && (
-                  <p className="text-xl font-bold text-rose-700 mt-1">
-                    & {currentMatch.athlete.athlete2_name}
-                  </p>
-                )}
-                <p className="text-sm font-bold text-gray-600 mt-1">
-                  {currentMatch?.category_name} • Babak {currentMatch?.round?.toUpperCase()}
-                </p>
-                <p className="text-xs text-gray-500">
-                  {currentMatch?.athlete?.contingent} ({currentMatch?.athlete?.dan_level})
-                </p>
-              </div>
-
-              {!isSpeedKick ? (
-                <div className="p-4 bg-red-50/60 rounded-2xl border border-red-100 space-y-1.5">
-                  <p className="text-xs font-bold text-[#C8102E] uppercase">Bentuk Gerakan Wajib:</p>
-                  <p className="text-sm font-black text-gray-900">1. {currentMatch?.poomsae_1 || '-'}</p>
-                  {currentMatch?.poomsae_2 && (
-                    <p className="text-sm font-black text-gray-900">2. {currentMatch?.poomsae_2}</p>
-                  )}
+            <div className="border border-neutral-800 bg-[#0F0F0F] overflow-hidden">
+              {completedStandings.length === 0 ? (
+                <div className="p-12 text-center text-neutral-400 text-sm">
+                  Belum ada partai yang memiliki nilai di Lapangan {selectedArena}.
                 </div>
               ) : (
-                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 space-y-1.5">
-                  <p className="text-xs font-bold text-amber-800 uppercase">Kategori Speed Kicking:</p>
-                  <p className="text-sm font-black text-gray-900">30 Detik On Target (Sensor Elektronik)</p>
-                </div>
-              )}
-
-              <div className="p-3 bg-gray-50 rounded-xl text-xs text-gray-500 font-medium">
-                {judgesCount >= 5 && settings.cutoff_high_low 
-                  ? 'Metode WT Cut-Off: Skor tertinggi & terendah dicoret otomatis. Nilai dihitung dari rata-rata 3 skor tengah.'
-                  : `Metode Penjurian: Rata-rata dari ${judgesCount} Meja Juri Elektronik resmi.`}
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Official Final Score Board (Center / Large) */}
-          <div className="lg:col-span-2 bg-[#2A2F3A] text-white p-8 rounded-3xl shadow-2xl flex flex-col justify-between items-center text-center border-2 border-gray-700">
-            <div className="w-full flex items-center justify-between border-b border-gray-700 pb-3">
-              <span className="text-xs font-bold text-gray-400 uppercase tracking-widest">
-                NILAI AKHIR RESMI (OFFICIAL FINAL SCORE)
-              </span>
-              <Badge variant={currentMatch?.status === 'selesai' ? 'success' : 'warning'} className="text-xs font-black">
-                {currentMatch?.status === 'selesai' ? 'SAH & TERKONFIRMASI' : 'LIVE SCORING BERJALAN'}
-              </Badge>
-            </div>
-
-            <div className="my-6">
-              <div className="text-7xl md:text-[7rem] lg:text-[9rem] font-black text-[#E8384F] tracking-tight drop-shadow-md font-mono leading-none">
-                {!isSpeedKick ? (
-                  currentMatch?.final_score !== null && currentMatch?.final_score !== undefined
-                    ? currentMatch.final_score.toFixed(3)
-                    : (form1Result.averageScore > 0 
-                        ? (allJudgesSubmitted ? form1Result.averageScore.toFixed(3) : 'MENUNGGU PENILAIAN JURI...')
-                        : 'MENUNGGU PENILAIAN JURI...')
-                ) : (
-                  allJudgesSubmitted
-                    ? (currentMatch?.speed_kick_total_points || 0)
-                    : 'MENUNGGU PENILAIAN JURI...'
-                )}
-              </div>
-              
-              {!isSpeedKick ? (
-                <p className="text-sm text-gray-400 mt-2 font-medium">
-                  {allJudgesSubmitted
-                    ? (currentMatch?.forms_count === 2
-                        ? `Rata-rata 2 Gerakan (Form 1: ${form1Result.averageScore.toFixed(3)} • Form 2: ${form2Result.averageScore.toFixed(3)})`
-                        : `Nilai Form 1: ${form1Result.averageScore.toFixed(3)}`)
-                    : `MENUNGGU SEMUA JURI (${submittedJudges.length}/${judgesCount})`}
-                </p>
-              ) : (
-                <p className="text-sm text-gray-400 mt-2 font-medium">
-                  {allJudgesSubmitted
-                    ? `Total Poin Speed Kick — Total Tendangan: ${Object.values(speedKickScores).reduce((sum: number, s: any) => sum + (s?.body_kicks || 0) + (s?.head_kicks || 0) + (s?.spin_head_kicks || 0), 0)}`
-                    : `MENUNGGU SEMUA JURI (${submittedJudges.length}/${judgesCount})`}
-                </p>
-              )}
-            </div>
-
-            <div className="w-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 py-3 rounded-2xl font-black text-base flex items-center justify-center gap-2">
-              <Award className="h-5 w-5" /> 
-              {completedStandings.length > 0 && completedStandings[0].id === currentMatch?.id
-                ? 'PERINGKAT 1 (KANDIDAT EMAS)'
-                : `STATUS PARTAI: ${currentMatch?.status?.toUpperCase() || 'MENUNGGU'}`}
-            </div>
-          </div>
-        </div>
-
-        {/* Judges Decision Panel with Dynamic Cut-Off Strikethrough */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="font-black text-sm text-gray-800 uppercase tracking-wider flex items-center gap-2">
-              <Shield className="h-4 w-4 text-[#C8102E]" />
-              PANEL KEPUTUSAN {judgesCount} JURI ELEKTRONIK (WT PSS STANDARD)
-            </h4>
-            <span className="text-xs text-gray-500 font-semibold">
-              {!isSpeedKick ? 'SKALA: AKURASI (4.00) + PRESENTASI (6.00) = 10.00' : 'SPEED KICKING TARGET POINTS'}
-            </span>
-          </div>
-
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${judgesCount === 5 ? 'md:grid-cols-5' : 'md:grid-cols-3'} gap-4`}>
-            {positions.map((pos) => {
-              const detail = form1Result.details[pos];
-              const speedKickDetail = speedKickScores[pos];
-              const hasSubmitted = !isSpeedKick ? !!detail : !!speedKickDetail;
-              const scoreVal = detail ? detail.total_score : null;
-              const isHighest = detail?.is_highest;
-              const isLowest = detail?.is_lowest;
-              const isCutoff = isHighest || isLowest;
-
-              // Decide whether to reveal individual judge scores
-              const revealScores = allJudgesSubmitted;
-
-              return (
-                <div 
-                  key={pos}
-                  className={`p-4 rounded-2xl border text-center shadow-xs space-y-2 relative overflow-hidden transition-all ${
-                    isCutoff && revealScores
-                      ? 'bg-red-50/40 border-2 border-red-200' 
-                      : hasSubmitted
-                        ? 'bg-emerald-50/50 border-emerald-200'
-                        : 'bg-white border-gray-200'
-                  }`}
-                >
-                  <div className="flex justify-between items-center text-xs">
-                    <span className={`font-bold ${isCutoff && revealScores ? 'text-red-900' : 'text-gray-600'}`}>{pos}</span>
-                    {!revealScores ? (
-                      <Badge variant={hasSubmitted ? 'success' : 'outline'} className="text-[9px]">
-                        {hasSubmitted ? '✓ TERKIRIM' : 'MENUNGGU...'}
-                      </Badge>
-                    ) : (
-                      <>
-                        {isHighest && <Badge variant="destructive" className="text-[9px] bg-red-600">TERTINGGI (CUT-OFF)</Badge>}
-                        {isLowest && <Badge variant="destructive" className="text-[9px] bg-red-600">TERENDAH (CUT-OFF)</Badge>}
-                        {!isCutoff && (
-                          <Badge variant={scoreVal !== null || speedKickDetail ? 'secondary' : 'outline'} className="text-[9px]">
-                            {(scoreVal !== null || speedKickDetail) ? 'TERHITUNG' : 'MENUNGGU'}
-                          </Badge>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {!revealScores ? (
-                    <div className="text-lg font-bold text-gray-400 py-2">
-                      {hasSubmitted ? '✓' : '⏳'}
-                    </div>
-                  ) : !isSpeedKick ? (
-                    <>
-                      <div className={`text-3xl font-black font-mono ${
-                        isCutoff ? 'text-red-600 line-through opacity-70' : 'text-gray-900'
-                      }`}>
-                        {scoreVal !== null ? scoreVal.toFixed(2) : '-.--'}
-                      </div>
-                      <div className={`text-[10px] pt-1 border-t flex justify-between ${
-                        isCutoff ? 'border-red-100 text-red-500' : 'border-gray-100 text-gray-500'
-                      }`}>
-                        <span>Akurasi: {detail ? detail.accuracy.toFixed(2) : '-'}</span>
-                        <span>Presentasi: {detail ? detail.presentation_total.toFixed(2) : '-'}</span>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-3xl font-black font-mono text-amber-700">
-                        {speedKickDetail ? (speedKickDetail.total_points || 0) : '-.--'}
-                      </div>
-                      <div className="text-[10px] pt-1 border-t border-gray-100 text-gray-500 flex justify-between">
-                        <span>Badan: {speedKickDetail?.body_kicks ?? '-'}</span>
-                        <span>Kepala: {speedKickDetail?.head_kicks ?? '-'}</span>
-                        <span>Putar: {speedKickDetail?.spin_head_kicks ?? '-'}</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Live Top Standings Table */}
-        <Card className="rounded-3xl border border-gray-200 shadow-sm overflow-hidden">
-          <div className="bg-gray-100 px-6 py-4 flex items-center justify-between border-b border-gray-200">
-            <h4 className="font-black text-base text-gray-900 flex items-center gap-2">
-              <Award className="h-5 w-5 text-amber-500" />
-              KLASEMEN SEMENTARA TOP 5 (LAPANGAN {selectedArena})
-            </h4>
-            <span className="text-xs text-gray-500 font-semibold flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              REAL-TIME SYNC
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            {completedStandings.length === 0 ? (
-              <div className="p-8 text-center text-gray-400 text-xs">
-                Belum ada partai selesai di Lapangan {selectedArena}. Skor akan muncul otomatis setelah juri selesai menilai.
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
-                    <th className="py-3 px-4">Peringkat</th>
-                    <th className="py-3 px-4">Partai</th>
-                    <th className="py-3 px-4">Atlet / Tim</th>
-                    <th className="py-3 px-4">Kategori</th>
-                    <th className="py-3 px-4 text-center">Form 1</th>
-                    <th className="py-3 px-4 text-center">Form 2</th>
-                    <th className="py-3 px-4 text-center">Nilai Akhir</th>
-                    <th className="py-3 px-4 text-center">Medali</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {completedStandings.map((m, idx) => (
-                    <tr key={m.id} className="hover:bg-gray-50/80">
-                      <td className="py-3 px-4 font-black text-sm">
-                        {idx === 0 && <span className="text-amber-500">🥇 1</span>}
-                        {idx === 1 && <span className="text-slate-400">🥈 2</span>}
-                        {idx === 2 && <span className="text-amber-700">🥉 3</span>}
-                        {idx > 2 && idx + 1}
-                      </td>
-                      <td className="py-3 px-4 font-bold">#{m.match_number}</td>
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-gray-900">{m.athlete?.name}</div>
-                        {m.athlete?.athlete2_name && (
-                          <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
-                        )}
-                        <div className="text-[10px] text-gray-500">{m.athlete?.contingent}</div>
-                      </td>
-                      <td className="py-3 px-4 font-semibold text-gray-700">{m.category_name}</td>
-                      <td className="py-3 px-4 text-center font-mono">
-                        {m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono">
-                        {m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono font-black text-sm text-[#C8102E]">
-                        {m.final_score !== null && m.final_score !== undefined ? m.final_score.toFixed(3) : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-center">
-                        {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 font-bold text-[10px]">EMAS</Badge>}
-                        {idx === 1 && <Badge variant="secondary" className="font-bold text-[10px]">PERAK</Badge>}
-                        {idx === 2 && <Badge variant="outline" className="border-amber-700 text-amber-800 font-bold text-[10px]">PERUNGGU</Badge>}
-                        {idx > 2 && <span className="text-gray-400 text-[10px]">-</span>}
-                      </td>
+                <table className="w-full text-left text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-[#243946] text-[#F4EE26] uppercase text-xs font-bold">
+                      <th className="py-3 px-4">Rank</th>
+                      <th className="py-3 px-4">Partai</th>
+                      <th className="py-3 px-4">Nama Atlet</th>
+                      <th className="py-3 px-4">Kontingen</th>
+                      <th className="py-3 px-4">Kategori</th>
+                      <th className="py-3 px-4 text-right">Act 1</th>
+                      <th className="py-3 px-4 text-right">Act 2</th>
+                      <th className="py-3 px-4 text-right">Nilai Akhir</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+                  </thead>
+                  <tbody>
+                    {completedStandings.map((m, idx) => {
+                      const ath = athletesList.find((a) => a.id === m.athlete_id) || m.athlete;
+                      return (
+                        <tr
+                          key={m.id}
+                          className={idx % 2 === 0 ? 'bg-[#1D1D1D]' : 'bg-[#0F0F0F]'}
+                        >
+                          <td className="py-3 px-4 font-bold text-[#F5F500] tabular-nums">
+                            #{idx + 1}
+                          </td>
+                          <td className="py-3 px-4 text-neutral-300 tabular-nums">
+                            #{m.match_number}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-white uppercase">
+                            {ath?.name}
+                            {ath?.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                          </td>
+                          <td className="py-3 px-4 text-neutral-300 uppercase">
+                            {ath?.contingent || '-'}
+                          </td>
+                          <td className="py-3 px-4 text-neutral-300">
+                            {m.group_name || m.category_name}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-[#FF4D4D] tabular-nums">
+                            {m.form1_final_score !== null && m.form1_final_score !== undefined
+                              ? m.form1_final_score.toFixed(2)
+                              : '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-bold text-[#4D79FF] tabular-nums">
+                            {m.form2_final_score !== null && m.form2_final_score !== undefined
+                              ? m.form2_final_score.toFixed(2)
+                              : '-'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-extrabold text-[#1DB900] text-lg tabular-nums">
+                            {m.final_score !== null && m.final_score !== undefined
+                              ? m.final_score.toFixed(2)
+                              : '0.00'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
-        </Card>
-      </div>
+        </main>
+      )}
     </div>
   );
 }
