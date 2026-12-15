@@ -31,7 +31,7 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
     m.category_type === 'speed_kick' ? 'SPEED KICKING' : 'POOMSAE',
     m.round.toUpperCase(),
     `"${m.category_name}"`,
-    m.level.toUpperCase(),
+    m.category_type === 'speed_kick' ? '-' : (m.level ? m.level.toUpperCase() : '-'),
     m.participation_type.toUpperCase(),
     `"${m.athlete?.name || '-'}"`,
     `"${m.athlete?.athlete2_name || '-'}"`,
@@ -91,7 +91,7 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
       </td>
       <td>
         <span style="font-weight: 600;">${m.category_name}</span><br/>
-        <span style="font-size: 10px; color: #444;">${m.level.toUpperCase()} • ${m.participation_type.toUpperCase()} • ${m.round.toUpperCase()}</span>
+        <span style="font-size: 10px; color: #444;">${[m.category_type === 'speed_kick' ? null : m.level?.toUpperCase(), m.participation_type.toUpperCase(), m.round.toUpperCase()].filter(Boolean).join(' • ')}</span>
       </td>
       <td style="text-align: center;">${m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}</td>
       <td style="text-align: center;">${m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}</td>

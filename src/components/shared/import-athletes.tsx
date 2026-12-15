@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Athlete, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
 import { dbService } from '@/lib/db-service';
+import { formatSpeedKickCategoryName, isSpeedKickEntry } from '@/lib/utils';
 import {
   FileSpreadsheet,
   Upload,
@@ -79,7 +80,7 @@ function parseGender(
   return 'Putra';
 }
 
-function parseWorkbookToAthletes(
+export function parseWorkbookToAthletes(
   workbook: XLSX.WorkBook,
   selectedSheet: string,
   fallbackBranch: DefaultBranch
@@ -91,7 +92,7 @@ function parseWorkbookToAthletes(
   const timestamp = Date.now();
   const nowIso = new Date().toISOString();
 
-  sheetsToRead.forEach((sheetName) => {
+  sheetsToRead.forEach((sheetName, sheetIdx) => {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) return;
 
@@ -100,7 +101,7 @@ function parseWorkbookToAthletes(
       raw: false,
     });
 
-    rawRows.forEach((rawRow) => {
+    rawRows.forEach((rawRow, rowIdx) => {
       const row: Record<string, string> = {};
       Object.entries(rawRow).forEach(([k, v]) => {
         row[normalizeKey(k)] = String(v ?? '').trim();
@@ -154,8 +155,9 @@ function parseWorkbookToAthletes(
         ]) || 'Senior';
 
       const levelRaw = pickColumn(row, ['tingkatan', 'level', 'divisi', 'kelas', 'grade']);
-      const resolvedLevel: AthleteLevel =
-        levelRaw.toLowerCase().includes('pemula') || levelRaw.toLowerCase().includes('festival')
+      const resolvedLevel: AthleteLevel | null = isSpeedKick
+        ? null
+        : levelRaw.toLowerCase().includes('pemula') || levelRaw.toLowerCase().includes('festival')
           ? 'pemula'
           : 'prestasi';
 
@@ -177,7 +179,7 @@ function parseWorkbookToAthletes(
       const province = pickColumn(row, ['provinsi', 'propinsi', 'daerah', 'province']) || '-';
       const danLevel =
         pickColumn(row, ['sabuk', 'tingkatan_sabuk', 'geup', 'dan', 'dan_level', 'belt']) ||
-        (resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I');
+        (isSpeedKick ? 'Geup 4' : resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I');
       const youtubeUrl = pickColumn(row, [
         'youtube_url',
         'youtube_url_1',
@@ -229,14 +231,14 @@ function parseWorkbookToAthletes(
 
       const levelLabel = resolvedLevel === 'pemula' ? 'Pemula' : 'Prestasi';
       const resolvedCategoryName = isSpeedKick
-        ? `Speed Kicking ${ageGroup} ${resolvedGender} ${levelLabel}`
+        ? formatSpeedKickCategoryName(ageGroup, resolvedGender)
         : `Poomsae ${poomsaeStyle} ${ageGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
 
-      const idx = athletes.length;
+      const branchKey = isSpeedKick ? 'sk' : 'pm';
       athletes.push({
-        id: `ath-xls-${timestamp}-${idx}`,
+        id: `ath-xls-${branchKey}-${timestamp}-s${sheetIdx}-r${rowIdx}`,
         name: name.slice(0, 120),
-        athlete2_name: resolvedParticipation === 'pair' && partner ? partner.slice(0, 120) : null,
+        athlete2_name: !isSpeedKick && resolvedParticipation === 'pair' && partner ? partner.slice(0, 120) : null,
         initials: name
           .split(' ')
           .filter(Boolean)
@@ -339,7 +341,6 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
         Cabang: 'Speed Kicking',
         Nama: 'Reza Pahlevi',
         Kelompok_Usia: 'Senior',
-        Tingkatan: 'Prestasi',
         Kontingen: 'Pengprov Banten',
         Provinsi: 'Banten',
         Gender: 'Putra',
@@ -350,7 +351,6 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
         Cabang: 'Speed Kicking',
         Nama: 'Nadia Kusuma',
         Kelompok_Usia: 'Cadet',
-        Tingkatan: 'Pemula',
         Kontingen: 'Dojang Garuda',
         Provinsi: 'DKI Jakarta',
         Gender: 'Putri',
@@ -381,7 +381,6 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
       { wch: 16 },
       { wch: 24 },
       { wch: 15 },
-      { wch: 12 },
       { wch: 22 },
       { wch: 16 },
       { wch: 12 },
@@ -478,8 +477,8 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
     onClose();
   };
 
-  const poomsaeCount = previewAthletes.filter((a) => a.category_type !== 'speed_kick').length;
-  const speedKickCount = previewAthletes.filter((a) => a.category_type === 'speed_kick').length;
+  const poomsaeCount = previewAthletes.filter((a) => !isSpeedKickEntry(a)).length;
+  const speedKickCount = previewAthletes.filter((a) => isSpeedKickEntry(a)).length;
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
@@ -596,7 +595,10 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
                 • <strong>Multi-Sheet Otomatis:</strong> Gunakan 2 sheet (misal <code>Poomsae</code> &amp; <code>Speed_Kicking</code>) atau 1 sheet dengan kolom <code>Cabang</code> (isi <code>Poomsae</code> atau <code>Speed Kicking</code>).
               </p>
               <p>
-                • <strong>Kolom yang Dibaca:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (untuk Pair Poomsae), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>.
+                • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
+              </p>
+              <p>
+                • <strong>Kolom Speed Kicking:</strong> <code>Cabang</code>, <code>Nama</code> (wajib), <code>Kelompok_Usia</code>, <code>Gender</code>, <code>Sabuk</code>, <code>Kontingen</code>, <code>Provinsi</code>, <code>YouTube_URL</code> (tanpa kolom <code>Tingkatan</code>; jika kosong/tidak ada tetap diterima otomatis).
               </p>
               <p>
                 • Klik <strong>Unduh Template Excel (.xlsx)</strong> di kanan atas untuk mendapatkan contoh file Excel siap pakai.
@@ -690,9 +692,13 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
                         <div className="text-[10px] text-gray-500 mt-0.5">{a.category_name}</div>
                       </td>
                       <td className="py-2 px-3">
-                        <Badge variant="secondary" className="text-[10px] uppercase">
-                          {a.level}
-                        </Badge>
+                        {isSpeedKickEntry(a) || !a.level ? (
+                          <span className="text-gray-400">—</span>
+                        ) : (
+                          <Badge variant="secondary" className="text-[10px] uppercase">
+                            {a.level}
+                          </Badge>
+                        )}
                       </td>
                       <td className="py-2 px-3 text-gray-600">
                         {a.contingent} ({a.province})

@@ -168,7 +168,10 @@ service cloud.firestore {
         && isValidOptionalString(data, 'category_id', 64)
         && isValidOptionalString(data, 'category_name', 160)
         && data.category_type is string && data.category_type in ['prestasi', 'festival', 'speed_kick']
-        && data.level is string && data.level in ['pemula', 'prestasi']
+        && (
+          (data.category_type == 'speed_kick' && (!('level' in data) || data.level == null || (data.level is string && data.level in ['pemula', 'prestasi']))) ||
+          (data.category_type != 'speed_kick' && data.level is string && data.level in ['pemula', 'prestasi'])
+        )
         && data.participation_type is string && data.participation_type in ['individu', 'pair']
         && isValidOptionalString(data, 'contingent', 160)
         && isValidOptionalString(data, 'province', 100)
@@ -296,7 +299,10 @@ service cloud.firestore {
         && (!('athlete' in data) || data.athlete == null || (data.athlete is map && data.athlete.keys().size() <= 25))
         && data.category_name is string && data.category_name.size() >= 1 && data.category_name.size() <= 160
         && data.category_type is string && data.category_type in ['prestasi', 'festival', 'speed_kick']
-        && data.level is string && data.level in ['pemula', 'prestasi']
+        && (
+          (data.category_type == 'speed_kick' && (!('level' in data) || data.level == null || (data.level is string && data.level in ['pemula', 'prestasi']))) ||
+          (data.category_type != 'speed_kick' && data.level is string && data.level in ['pemula', 'prestasi'])
+        )
         && data.participation_type is string && data.participation_type in ['individu', 'pair']
         && data.round is string && data.round in ['penyisihan', 'final', 'grup']
         && isValidOptionalString(data, 'group_name', 120)
@@ -443,7 +449,7 @@ service cloud.firestore {
       allow create: if isAuthorizedStaff()
         && isValidId(athleteId)
         && incoming().keys().hasAll([
-          'id', 'name', 'category_type', 'level', 'participation_type',
+          'id', 'name', 'category_type', 'participation_type',
           'verification_status', 'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ])
         && incoming().keys().hasOnly([
@@ -677,7 +683,7 @@ service cloud.firestore {
         && isValidId(matchId)
         && incoming().keys().hasAll([
           'id', 'match_number', 'arena_code', 'athlete_id', 'category_name',
-          'category_type', 'level', 'participation_type', 'round', 'forms_count',
+          'category_type', 'participation_type', 'round', 'forms_count',
           'poomsae_1', 'active_form', 'status', 'is_current',
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ])

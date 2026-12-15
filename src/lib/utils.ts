@@ -108,3 +108,28 @@ export function buildArenaNames(arenaCount?: number): string[] {
   return getActiveArenaCodes(arenaCount).map((code) => `Lapangan ${code}`);
 }
 
+export function isSpeedKickEntry(
+  entry?: { category_type?: string | null; category_id?: string | null; category_name?: string | null } | null
+): boolean {
+  if (!entry) return false;
+  if (entry.category_type === 'speed_kick') return true;
+  if (entry.category_type === 'prestasi' || entry.category_type === 'festival') return false;
+  const catId = (entry.category_id || '').toLowerCase();
+  const catName = (entry.category_name || '').toLowerCase();
+  return catId.includes('speed_kick') || catName.includes('speed kick');
+}
+
+export function getSportBranch(
+  entry?: { category_type?: string | null; category_id?: string | null; category_name?: string | null } | null
+): 'poomsae' | 'speed_kick' {
+  return isSpeedKickEntry(entry) ? 'speed_kick' : 'poomsae';
+}
+
+export function formatSpeedKickCategoryName(
+  ageGroup?: string | null,
+  gender?: string | null
+): string {
+  const safeAge = (ageGroup || 'Senior').trim();
+  const safeGender = gender === 'Putri' ? 'Putri' : 'Putra';
+  return `Speed Kicking ${safeAge} ${safeGender}`;
+}

@@ -1,5 +1,7 @@
 export type RoleType = 'admin' | 'operator' | 'juri' | 'media';
 export type CategoryType = 'prestasi' | 'festival' | 'speed_kick';
+export type SportBranch = 'poomsae' | 'speed_kick';
+export type BranchFilter = 'all' | SportBranch;
 export type AthleteLevel = 'pemula' | 'prestasi';
 export type ParticipationType = 'individu' | 'pair';
 export type VerificationStatus = 'menunggu' | 'terverifikasi' | 'ditolak';
@@ -99,7 +101,7 @@ export interface Athlete {
   category_id: string | null;
   category_name?: string;
   category_type: CategoryType; // 'prestasi' | 'festival' | 'speed_kick'
-  level: AthleteLevel; // 'pemula' | 'prestasi'
+  level: AthleteLevel | null; // 'pemula' | 'prestasi' for Poomsae; null for Speed Kicking
   participation_type: ParticipationType; // 'individu' | 'pair'
   contingent: string | null;
   province: string | null;
@@ -161,7 +163,7 @@ export interface Match {
   athlete?: Athlete;
   category_name: string;
   category_type: CategoryType;
-  level: AthleteLevel;
+  level: AthleteLevel | null;
   participation_type: ParticipationType;
   round: RoundType;
   group_name?: string; // For pemula grup 3 (e.g. "Grup A", "Grup B")
@@ -188,7 +190,7 @@ export interface BracketGroup {
   name: string; // "Grup 1", "Penyisihan Pool A", "8 Besar Final"
   category_name: string;
   category_type: CategoryType;
-  level: AthleteLevel;
+  level: AthleteLevel | null;
   participation_type: ParticipationType;
   round: RoundType;
   matches: Match[];

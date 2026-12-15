@@ -189,9 +189,9 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     athlete2_name: null,
     initials: 'KPS',
     category_id: 'cat-speed_kick',
-    category_name: 'Speed Kicking Cadet Putra Pemula',
+    category_name: 'Speed Kicking Cadet Putra',
     category_type: 'speed_kick',
-    level: 'pemula',
+    level: null,
     participation_type: 'individu',
     contingent: 'Klub Taekwondo Mahameru',
     province: 'Bali',
@@ -200,7 +200,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     dan_level: 'Geup 3',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
-    verification_notes: 'Speed Kicking Pemula terverifikasi',
+    verification_notes: 'Speed Kicking terverifikasi',
     created_at: '2025-11-01T00:00:00.000Z',
     updated_at: '2025-11-01T00:00:00.000Z',
   },
@@ -210,9 +210,9 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     athlete2_name: null,
     initials: 'FA',
     category_id: 'cat-speed_kick',
-    category_name: 'Speed Kicking Senior Putra Prestasi',
+    category_name: 'Speed Kicking Senior Putra',
     category_type: 'speed_kick',
-    level: 'prestasi',
+    level: null,
     participation_type: 'individu',
     contingent: 'Pengcab Jakarta Selatan',
     province: 'DKI Jakarta',
@@ -221,7 +221,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     dan_level: 'Dan I',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
-    verification_notes: 'Speed Kicking Prestasi terverifikasi',
+    verification_notes: 'Speed Kicking terverifikasi',
     created_at: '2025-11-01T00:00:00.000Z',
     updated_at: '2025-11-01T00:00:00.000Z',
   },
@@ -396,9 +396,9 @@ export const DEFAULT_MATCHES: Match[] = [
     arena_code: 'C',
     athlete_id: 'ath-6',
     athlete: DEFAULT_ATHLETES[5],
-    category_name: 'Senior Putra Speed Kicking On Target',
+    category_name: 'Speed Kicking Senior Putra',
     category_type: 'speed_kick',
-    level: 'prestasi',
+    level: null,
     participation_type: 'individu',
     round: 'final',
     forms_count: 1,
@@ -466,22 +466,28 @@ function toSettingsPayload(s: TournamentSettings, isCreate: boolean): Record<str
 
 function toAthletePayload(a: Athlete, isCreate: boolean): Record<string, unknown> {
   const safeId = sanitizeId(a.id, 'ath');
+  const isSpeedKick = a.category_type === 'speed_kick';
+  const normalizedLevel = isSpeedKick
+    ? null
+    : a.level === 'pemula' || a.category_type === 'festival'
+      ? 'pemula'
+      : 'prestasi';
   const base: Record<string, unknown> = {
     name: (a.name || 'Atlet').slice(0, 120),
-    athlete2_name: clampString(a.athlete2_name, 120),
+    athlete2_name: isSpeedKick ? null : clampString(a.athlete2_name, 120),
     initials: clampString(a.initials, 16),
     category_id: clampString(a.category_id, 64),
     category_name: clampString(a.category_name, 160),
     category_type: a.category_type,
-    level: a.level,
-    participation_type: a.participation_type,
+    level: normalizedLevel,
+    participation_type: isSpeedKick ? 'individu' : a.participation_type,
     contingent: clampString(a.contingent, 160),
     province: clampString(a.province, 100),
     age_group: clampString(a.age_group, 64),
-    gender: a.gender ?? null,
+    gender: isSpeedKick && a.gender === 'Campuran' ? 'Putra' : (a.gender ?? null),
     dan_level: clampString(a.dan_level, 64),
     youtube_url: clampString(a.youtube_url, 300),
-    youtube_url_2: clampString(a.youtube_url_2, 300),
+    youtube_url_2: isSpeedKick ? null : clampString(a.youtube_url_2, 300),
     verification_status: a.verification_status,
     verification_notes: clampString(a.verification_notes, 300),
     updated_at: (a.updated_at || new Date().toISOString()).slice(0, 64),
@@ -558,8 +564,13 @@ function toMatchPayload(m: Match, isCreate: boolean): Record<string, unknown> {
     athlete: m.athlete ?? null,
     category_name: (m.category_name || 'Poomsae').slice(0, 160),
     category_type: m.category_type,
-    level: m.level,
-    participation_type: m.participation_type,
+    level:
+      m.category_type === 'speed_kick'
+        ? null
+        : m.level === 'pemula' || m.category_type === 'festival'
+          ? 'pemula'
+          : 'prestasi',
+    participation_type: m.category_type === 'speed_kick' ? 'individu' : m.participation_type,
     round: m.round,
     group_name: clampString(m.group_name, 120),
     forms_count: m.forms_count === 1 ? 1 : 2,
