@@ -61,6 +61,10 @@ function AdminContent() {
   const [alertMessage, setAlertMessage] = useState('');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [editingAthlete, setEditingAthlete] = useState<Athlete | null>(null);
+  const [editingAthleteBranch, setEditingAthleteBranch] = useState<'poomsae' | 'speed_kick'>('poomsae');
+  const [editingPoomsaeStyle, setEditingPoomsaeStyle] = useState<PoomsaeStyle>('Recognized');
+  const [isSavingAthlete, setIsSavingAthlete] = useState(false);
   const [athleteToDelete, setAthleteToDelete] = useState<Athlete | null>(null);
   const [isDeletingAthlete, setIsDeletingAthlete] = useState(false);
   const [clearAthletesOpen, setClearAthletesOpen] = useState(false);
@@ -237,6 +241,92 @@ function AdminContent() {
     setAlertMessage(
       `Tautan YouTube${slot === 2 ? ' Form 2' : ''} atlet "${ath.name}" berhasil diperbarui!`
     );
+  };
+
+  const handleOpenEditAthlete = (ath: Athlete) => {
+    const isSpeedKick = ath.category_type === 'speed_kick';
+    const detectedStyle: PoomsaeStyle =
+      ath.category_name?.toLowerCase().includes('freestyle') ? 'Freestyle' : 'Recognized';
+    setEditingAthleteBranch(isSpeedKick ? 'speed_kick' : 'poomsae');
+    setEditingPoomsaeStyle(detectedStyle);
+    setEditingAthlete({ ...ath });
+  };
+
+  const handleSaveEditAthlete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAthlete || isSavingAthlete) return;
+
+    const trimmedName = editingAthlete.name.trim();
+    if (!trimmedName) {
+      setAlertMessage('Nama lengkap atlet wajib diisi.');
+      return;
+    }
+
+    const isSpeedKick = editingAthleteBranch === 'speed_kick';
+    const resolvedParticipation: ParticipationType = isSpeedKick
+      ? 'individu'
+      : editingAthlete.participation_type;
+    const trimmedAthlete2 = (editingAthlete.athlete2_name || '').trim();
+    if (!isSpeedKick && resolvedParticipation === 'pair' && !trimmedAthlete2) {
+      setAlertMessage('Nama Atlet 2 wajib diisi untuk kategori Pair Poomsae.');
+      return;
+    }
+
+    const resolvedCategoryType: CategoryType = isSpeedKick
+      ? 'speed_kick'
+      : editingAthlete.level === 'pemula'
+        ? 'festival'
+        : 'prestasi';
+    const resolvedGender: 'Putra' | 'Putri' | 'Campuran' =
+      (isSpeedKick || resolvedParticipation === 'individu') && editingAthlete.gender === 'Campuran'
+        ? 'Putra'
+        : editingAthlete.gender || 'Putra';
+    const resolvedAgeGroup = (editingAthlete.age_group || 'Senior').trim();
+    const levelLabel = editingAthlete.level === 'pemula' ? 'Pemula' : 'Prestasi';
+    const resolvedCategoryName = isSpeedKick
+      ? `Speed Kicking ${resolvedAgeGroup} ${resolvedGender} ${levelLabel}`
+      : `Poomsae ${editingPoomsaeStyle} ${resolvedAgeGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
+    const trimmedUrl1 = (editingAthlete.youtube_url || '').trim();
+    const trimmedUrl2 = (editingAthlete.youtube_url_2 || '').trim();
+
+    const updatedAthlete: Athlete = {
+      ...editingAthlete,
+      name: trimmedName,
+      athlete2_name: !isSpeedKick && resolvedParticipation === 'pair' ? trimmedAthlete2 : null,
+      initials: trimmedName
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w[0])
+        .join('')
+        .slice(0, 3)
+        .toUpperCase(),
+      category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
+      category_name: resolvedCategoryName,
+      category_type: resolvedCategoryType,
+      participation_type: resolvedParticipation,
+      age_group: resolvedAgeGroup,
+      gender: resolvedGender,
+      dan_level: (editingAthlete.dan_level || '').trim() || (editingAthlete.level === 'pemula' ? 'Geup 4' : 'Dan I'),
+      contingent: (editingAthlete.contingent || '').trim() || '-',
+      province: (editingAthlete.province || '').trim() || '-',
+      youtube_url: trimmedUrl1 || null,
+      youtube_url_2: !isSpeedKick && editingAthlete.level === 'prestasi' && trimmedUrl2 ? trimmedUrl2 : null,
+      verification_notes: (editingAthlete.verification_notes || '').trim() || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    setIsSavingAthlete(true);
+    try {
+      const result = await dbService.updateAthlete(updatedAthlete);
+      setEditingAthlete(null);
+      if (result.error) {
+        setAlertMessage(`Data atlet "${updatedAthlete.name}" disimpan lokal (${result.error})`);
+      } else {
+        setAlertMessage(`Data atlet "${updatedAthlete.name}" berhasil diperbarui.`);
+      }
+    } finally {
+      setIsSavingAthlete(false);
+    }
   };
 
   const handleConfirmDeleteAthlete = async () => {
@@ -1500,7 +1590,7 @@ function AdminContent() {
                           </Badge>
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
+                          <div className="flex items-center justify-center gap-1 flex-wrap">
                             <Button 
                               size="sm" 
                               variant="outline" 
@@ -1516,6 +1606,16 @@ function AdminContent() {
                               className="h-7 text-[10px] text-amber-700 hover:bg-amber-50 border-amber-300"
                             >
                               Tolak
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleOpenEditAthlete(a)}
+                              title={`Edit data atlet ${a.name}`}
+                              className="h-7 px-2 text-[10px] text-blue-700 hover:bg-blue-50 border-blue-300 gap-1"
+                            >
+                              <Edit className="w-3 h-3" />
+                              <span>Edit</span>
                             </Button>
                             <Button
                               size="sm"
@@ -1624,6 +1724,296 @@ function AdminContent() {
                     {isDeletingAthlete ? 'Menghapus...' : 'Ya, Hapus Data'}
                   </Button>
                 </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Dialog Edit Data Atlet Peserta */}
+            <Dialog
+              open={Boolean(editingAthlete)}
+              onOpenChange={(open) => {
+                if (!open && !isSavingAthlete) setEditingAthlete(null);
+              }}
+            >
+              <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-blue-700">
+                    <Edit className="w-5 h-5" />
+                    <span>Edit Data Atlet Peserta</span>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    Perbarui identitas, kategori cabang, kontingen, tautan video, atau status verifikasi atlet peserta.
+                  </DialogDescription>
+                </DialogHeader>
+                {editingAthlete && (
+                  <form onSubmit={(e) => void handleSaveEditAthlete(e)} className="space-y-4 text-xs">
+                    {/* Pilihan Cabang */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 p-2.5">
+                      <span className="font-bold text-gray-700">Cabang Pertandingan</span>
+                      <div className="inline-flex rounded-lg border border-gray-200 bg-white p-1 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingAthleteBranch('poomsae')}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
+                            editingAthleteBranch === 'poomsae'
+                              ? 'bg-[#C8102E] text-white'
+                              : 'text-gray-700 hover:bg-gray-100'
+                          }`}
+                        >
+                          Poomsae
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAthleteBranch('speed_kick');
+                            setEditingAthlete({
+                              ...editingAthlete,
+                              participation_type: 'individu',
+                              athlete2_name: null,
+                              gender: editingAthlete.gender === 'Campuran' ? 'Putra' : editingAthlete.gender,
+                            });
+                          }}
+                          className={`px-3 py-1 rounded-md text-xs font-bold transition-colors ${
+                            editingAthleteBranch === 'speed_kick'
+                              ? 'bg-amber-600 text-white'
+                              : 'text-gray-700 hover:bg-gray-100'
+                          }`}
+                        >
+                          Speed Kicking
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block font-bold text-gray-700 mb-1">
+                          {editingAthleteBranch === 'poomsae' && editingAthlete.participation_type === 'pair'
+                            ? 'Nama Atlet 1'
+                            : 'Nama Lengkap Atlet'}
+                        </label>
+                        <Input
+                          value={editingAthlete.name}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, name: e.target.value })}
+                          placeholder="Nama lengkap atlet"
+                          required
+                          className="text-xs h-9"
+                        />
+                      </div>
+
+                      {editingAthleteBranch === 'poomsae' && editingAthlete.participation_type === 'pair' && (
+                        <div className="sm:col-span-2">
+                          <label className="block font-bold text-rose-700 mb-1">Nama Atlet 2 (Partner Pair)</label>
+                          <Input
+                            value={editingAthlete.athlete2_name || ''}
+                            onChange={(e) => setEditingAthlete({ ...editingAthlete, athlete2_name: e.target.value })}
+                            placeholder="Nama lengkap partner pair"
+                            required
+                            className="text-xs h-9 border-rose-200 bg-rose-50/30"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Tingkatan</label>
+                        <select
+                          value={editingAthlete.level}
+                          onChange={(e) => {
+                            const nextLevel = e.target.value as AthleteLevel;
+                            setEditingAthlete({ ...editingAthlete, level: nextLevel });
+                          }}
+                          className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                        >
+                          <option value="prestasi">Prestasi</option>
+                          <option value="pemula">Pemula / Festival</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Format Partisipasi</label>
+                        {editingAthleteBranch === 'speed_kick' ? (
+                          <div className="w-full h-9 rounded-lg border border-amber-200 bg-amber-50 px-2.5 flex items-center text-xs font-bold text-amber-800">
+                            Individu (Speed Kicking)
+                          </div>
+                        ) : (
+                          <select
+                            value={editingAthlete.participation_type}
+                            onChange={(e) => {
+                              const nextPart = e.target.value as ParticipationType;
+                              setEditingAthlete({
+                                ...editingAthlete,
+                                participation_type: nextPart,
+                                athlete2_name: nextPart === 'pair' ? editingAthlete.athlete2_name || '' : null,
+                                gender:
+                                  nextPart === 'individu' && editingAthlete.gender === 'Campuran'
+                                    ? 'Putra'
+                                    : editingAthlete.gender,
+                              });
+                            }}
+                            className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                          >
+                            <option value="individu">Individu (1 Orang)</option>
+                            <option value="pair">Pair (Berpasangan 2 Orang)</option>
+                          </select>
+                        )}
+                      </div>
+
+                      {editingAthleteBranch === 'poomsae' && (
+                        <div>
+                          <label className="block font-bold text-gray-700 mb-1">Tipe Poomsae</label>
+                          <select
+                            value={editingPoomsaeStyle}
+                            onChange={(e) => setEditingPoomsaeStyle(e.target.value as PoomsaeStyle)}
+                            className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                          >
+                            <option value="Recognized">Recognized Poomsae</option>
+                            <option value="Freestyle">Freestyle Poomsae</option>
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Kelompok Usia</label>
+                        <select
+                          value={editingAthlete.age_group || 'Senior'}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, age_group: e.target.value })}
+                          className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                        >
+                          <option value="Pra-Cadet">Pra-Cadet</option>
+                          <option value="Cadet">Cadet</option>
+                          <option value="Junior">Junior</option>
+                          <option value="Senior">Senior</option>
+                          <option value="Master">Master</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Kategori Gender</label>
+                        <select
+                          value={editingAthlete.gender || 'Putra'}
+                          onChange={(e) =>
+                            setEditingAthlete({
+                              ...editingAthlete,
+                              gender: e.target.value as 'Putra' | 'Putri' | 'Campuran',
+                            })
+                          }
+                          className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                        >
+                          <option value="Putra">Putra</option>
+                          <option value="Putri">Putri</option>
+                          {editingAthleteBranch === 'poomsae' && editingAthlete.participation_type === 'pair' && (
+                            <option value="Campuran">Campuran (Pair)</option>
+                          )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Tingkatan Sabuk</label>
+                        <Input
+                          value={editingAthlete.dan_level || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, dan_level: e.target.value })}
+                          placeholder="Contoh: Dan I / Geup 4"
+                          className="text-xs h-9"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Kontingen / Dojang</label>
+                        <Input
+                          value={editingAthlete.contingent || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, contingent: e.target.value })}
+                          placeholder="Pengprov DKI / Dojang Garuda"
+                          className="text-xs h-9"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Provinsi</label>
+                        <Input
+                          value={editingAthlete.province || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, province: e.target.value })}
+                          placeholder="DKI Jakarta"
+                          className="text-xs h-9"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block font-bold text-gray-700 mb-1">
+                          {editingAthleteBranch === 'poomsae' && editingAthlete.level === 'prestasi'
+                            ? 'Tautan Video YouTube 1 (Poomsae Form 1)'
+                            : `Tautan Video YouTube (${editingAthleteBranch === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'})`}
+                        </label>
+                        <Input
+                          value={editingAthlete.youtube_url || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, youtube_url: e.target.value })}
+                          placeholder="https://www.youtube.com/watch?v=..."
+                          className="text-xs h-9 font-mono"
+                        />
+                      </div>
+
+                      {editingAthleteBranch === 'poomsae' && editingAthlete.level === 'prestasi' && (
+                        <div className="sm:col-span-2">
+                          <label className="block font-bold text-gray-700 mb-1">
+                            Tautan Video YouTube 2 (Poomsae Form 2 — Opsional)
+                          </label>
+                          <Input
+                            value={editingAthlete.youtube_url_2 || ''}
+                            onChange={(e) => setEditingAthlete({ ...editingAthlete, youtube_url_2: e.target.value })}
+                            placeholder="https://www.youtube.com/watch?v=..."
+                            className="text-xs h-9 font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Status Verifikasi</label>
+                        <select
+                          value={editingAthlete.verification_status}
+                          onChange={(e) =>
+                            setEditingAthlete({
+                              ...editingAthlete,
+                              verification_status: e.target.value as Athlete['verification_status'],
+                            })
+                          }
+                          className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                        >
+                          <option value="menunggu">Menunggu</option>
+                          <option value="terverifikasi">Terverifikasi</option>
+                          <option value="ditolak">Ditolak</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Catatan Verifikasi</label>
+                        <Input
+                          value={editingAthlete.verification_notes || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, verification_notes: e.target.value })}
+                          placeholder="Catatan opsional"
+                          className="text-xs h-9"
+                        />
+                      </div>
+                    </div>
+
+                    <DialogFooter className="gap-2 pt-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={isSavingAthlete}
+                        onClick={() => setEditingAthlete(null)}
+                      >
+                        Batal
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={isSavingAthlete}
+                        className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isSavingAthlete ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                )}
               </DialogContent>
             </Dialog>
 

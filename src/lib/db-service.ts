@@ -2148,41 +2148,52 @@ class DataService {
     }
   }
 
-  public updateAthlete(athlete: Athlete) {
+  public async updateAthlete(
+    athlete: Athlete
+  ): Promise<{ ok: boolean; syncedToCloud: boolean; error?: string }> {
     const safeId = sanitizeId(athlete.id, 'ath');
-    const normalized: Athlete = { ...athlete, id: safeId, updated_at: new Date().toISOString() };
-    this.athletes = this.athletes.map((a) => (a.id === athlete.id ? normalized : a));
+    const normalized: Athlete = {
+      ...athlete,
+      id: safeId,
+      updated_at: new Date().toISOString(),
+    };
+    this.athletes = this.athletes.map((a) =>
+      a.id === athlete.id || sanitizeId(a.id, 'ath') === safeId ? normalized : a
+    );
 
     this.matches = this.matches.map((m) => {
-      if (m.athlete_id === athlete.id) {
+      if (m.athlete_id === athlete.id || sanitizeId(m.athlete_id, 'ath') === safeId) {
         return { ...m, athlete: normalized };
       }
       return m;
     });
 
+    this.hasReceivedCloudAthletes = true;
     this.broadcast('SYNC_STATE');
 
-    if (this.canWriteToFirestore()) {
+    if (!this.canWriteToFirestore()) {
+      return { ok: true, syncedToCloud: false };
+    }
+
+    try {
       const ref = doc(db, 'athletes', safeId);
-      const isCreate = !this.firestoreSyncedDocs.athletes.has(safeId);
-      const writePromise = isCreate
-        ? setDoc(ref, toAthletePayload(normalized, true))
-        : updateDoc(ref, toAthletePayload(normalized, false));
-      writePromise
-        .then(() => {
-          this.firestoreSyncedDocs.athletes.add(safeId);
-        })
-        .catch((error) => {
-          try {
-            handleFirestoreError(
-              error,
-              isCreate ? OperationType.CREATE : OperationType.UPDATE,
-              `athletes/${safeId}`
-            );
-          } catch {
-            // Logged via handleFirestoreError
-          }
-        });
+      const existingSnap = await getDoc(ref);
+      const isCreate = !existingSnap.exists();
+      if (isCreate) {
+        await setDoc(ref, toAthletePayload(normalized, true));
+      } else {
+        await updateDoc(ref, toAthletePayload(normalized, false));
+      }
+      this.firestoreSyncedDocs.athletes.add(safeId);
+      return { ok: true, syncedToCloud: true };
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, `athletes/${safeId}`);
+      } catch {
+        // Logged via handleFirestoreError
+      }
+      const msg = error instanceof Error ? error.message : 'Gagal memperbarui data atlet di cloud.';
+      return { ok: true, syncedToCloud: false, error: msg };
     }
   }
 
