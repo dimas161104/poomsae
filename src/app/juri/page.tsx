@@ -156,7 +156,7 @@ export default function JudgeStationPage() {
   const [activeMatch, setActiveMatch] = useState<Match | undefined>(dbService.getCurrentMatch('A'));
   const [athletesList, setAthletesList] = useState(() => dbService.getAthletes());
   const activeArenas = getActiveArenaCodes(settings.arena_count);
-  const prevMatchIdRef = useRef<string | undefined>(undefined);
+  const prevMatchContextRef = useRef<string | undefined>(undefined);
   const prevActiveFormRef = useRef<number | undefined>(undefined);
 
   // Poomsae Scoring State (Form 1)
@@ -209,10 +209,17 @@ export default function JudgeStationPage() {
   }, []);
 
   useEffect(() => {
-    if (judgeSession?.judge_name) {
+    if (judgeSession) {
       queueMicrotask(() => {
-        setJudgeName(judgeSession.judge_name);
+        if (judgeSession.judge_name) setJudgeName(judgeSession.judge_name);
+        if (judgeSession.position) setJudgePosition(judgeSession.position);
+        if (judgeSession.arena) setSelectedArena(judgeSession.arena);
       });
+      void dbService.reportActiveJudgeToRoster(
+        judgeSession.arena,
+        judgeSession.position,
+        judgeSession.judge_name
+      );
     }
   }, [judgeSession]);
 
@@ -224,6 +231,14 @@ export default function JudgeStationPage() {
       void signInJudgeWithCodePin(sess.judge_code, sess.pin, sess.arena || 'A', sess.position || 'J1');
     }
   }, [authReady, isJudgeCloudSynced, signInJudgeWithCodePin]);
+
+  // Dedicated real-time document listener for active match on Judge console
+  const activeMatchId = activeMatch?.id;
+  useEffect(() => {
+    if (!activeMatchId) return;
+    const unsubDoc = dbService.watchMatchRealtime(activeMatchId);
+    return () => unsubDoc();
+  }, [activeMatchId]);
 
   // Subscribe to real-time database
   useEffect(() => {
@@ -256,13 +271,14 @@ export default function JudgeStationPage() {
           }
         }
 
-        // If match changed, reset or load this judge's score
-        if (prevMatchIdRef.current !== current.id) {
-          prevMatchIdRef.current = current.id;
+        // If match or judge position changed, reset or load this judge's score
+        const matchContextKey = `${current.id}::${judgePosition}`;
+        if (prevMatchContextRef.current !== matchContextKey) {
+          prevMatchContextRef.current = matchContextKey;
           prevActiveFormRef.current = current.active_form || 1;
           setActiveFormTab(current.active_form === 2 ? 2 : 1);
           setSubmitNotice(null);
-          
+
           const existingForm1 = current.scores?.form1_scores?.[judgePosition];
           const existingSpeedKick = current.scores?.speed_kick_scores?.[judgePosition];
 
@@ -631,15 +647,23 @@ export default function JudgeStationPage() {
         });
       }
 
-      // Clear draft from localStorage on successful submit
+      if (result && !result.syncedToCloud) {
+        setSubmitNotice(
+          result.error ||
+            'Nilai belum masuk ke server cloud. Periksa login Kode Juri & koneksi internet lalu klik Kirim Ulang.'
+        );
+        setConfirmOpen(false);
+        return;
+      }
+
+      // Report this judge's real name to the arena roster so Media Projector displays it live
+      void dbService.reportActiveJudgeToRoster(selectedArena, judgePosition, judgeName);
+
+      // Clear draft from localStorage on successful cloud submit
       try {
         const draftKey = `poomsae_draft_${activeMatch.id}_${judgePosition}`;
         localStorage.removeItem(draftKey);
       } catch {}
-
-      if (result && !result.syncedToCloud && result.error) {
-        setSubmitNotice(result.error);
-      }
 
       setIsSubmitted(true);
       setConfirmOpen(false);
@@ -672,17 +696,23 @@ export default function JudgeStationPage() {
     }
 
     return (
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <DialogTrigger asChild>
-          <button
-            type="button"
-            disabled={!activeMatch}
-            className="w-full h-10 px-3 rounded-lg bg-[#C8102E] hover:bg-[#9B0C23] text-white font-black text-xs tracking-wide transition-all cursor-pointer active:scale-[0.98] flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Send className="h-3.5 w-3.5 shrink-0" />
-            <span>KIRIM NILAI RESMI</span>
-          </button>
-        </DialogTrigger>
+      <div className="space-y-1">
+        {submitNotice && (
+          <div className="rounded-md bg-amber-500/20 border border-amber-400/50 px-2 py-1 text-[10px] leading-tight text-amber-200 text-center font-semibold">
+            {submitNotice}
+          </div>
+        )}
+        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <DialogTrigger asChild>
+            <button
+              type="button"
+              disabled={!activeMatch}
+              className="w-full h-10 px-3 rounded-lg bg-[#C8102E] hover:bg-[#9B0C23] text-white font-black text-xs tracking-wide transition-all cursor-pointer active:scale-[0.98] flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Send className="h-3.5 w-3.5 shrink-0" />
+              <span>{submitNotice ? 'KIRIM ULANG KE SERVER' : 'KIRIM NILAI RESMI'}</span>
+            </button>
+          </DialogTrigger>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Konfirmasi Kirim Nilai Resmi</DialogTitle>
@@ -742,6 +772,7 @@ export default function JudgeStationPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </div>
     );
   };
 

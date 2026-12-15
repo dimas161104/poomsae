@@ -220,6 +220,13 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       setStaffSession(null);
       setJudgeSession(activeJudgeSession);
       dbService.setAuthContext(firebaseUser, false, resolvedRole, Boolean(activeJudgeSession), false);
+      if (activeJudgeSession) {
+        void dbService.reportActiveJudgeToRoster(
+          activeJudgeSession.arena,
+          activeJudgeSession.position,
+          activeJudgeSession.judge_name
+        );
+      }
       return;
     }
 
@@ -471,6 +478,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setJudgeSession(nextSession);
         setStaffRole(keepAdmin ? 'admin' : 'juri');
         dbService.setAuthContext(activeUser, keepAdmin, keepAdmin ? 'admin' : 'juri', true, Boolean(staffSession));
+        void dbService.reportActiveJudgeToRoster(validArena, validPosition, judgeName);
 
         return { ok: true, judgeName, judgeCode: verifiedCode };
       } catch (err) {

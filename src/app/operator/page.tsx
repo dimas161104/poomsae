@@ -157,6 +157,13 @@ export default function OperatorPage() {
       .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0] ||
     matches.find((m) => m.status === 'aktif');
 
+  const currentMatchId = currentMatch?.id;
+  useEffect(() => {
+    if (!currentMatchId) return;
+    const unsubDoc = dbService.watchMatchRealtime(currentMatchId);
+    return () => unsubDoc();
+  }, [currentMatchId]);
+
   const getNextMatchNumber = (arena: ArenaCode): number => {
     const baseNumber = arena === 'A' ? 100 : arena === 'B' ? 200 : arena === 'C' ? 300 : 400;
     const arenaList = allMatches.filter((m) => m.arena_code === arena);

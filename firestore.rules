@@ -326,6 +326,19 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidArenaRoster(data, arenaCode) {
+      return data.arena_code == arenaCode
+        && data.arena_code is string && data.arena_code in ['A', 'B', 'C', 'D']
+        && isValidOptionalString(data, 'J1', 120)
+        && isValidOptionalString(data, 'J2', 120)
+        && isValidOptionalString(data, 'J3', 120)
+        && isValidOptionalString(data, 'J4', 120)
+        && isValidOptionalString(data, 'J5', 120)
+        && data.updated_at is string && data.updated_at.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidTestDoc(data) {
       return data.keys().hasAll(['pesan', 'createdBy', 'waktu'])
         && data.keys().hasOnly(['pesan', 'createdBy', 'waktu'])
@@ -740,6 +753,27 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(matchId) && isAdmin();
+    }
+
+    // Public Non-PII Arena Referee Roster (/arena_rosters/{arenaCode}) — display names only, NO PINs
+    match /arena_rosters/{arenaCode} {
+      allow get: if arenaCode in ['A', 'B', 'C', 'D'];
+      allow list: if resource.data.arena_code in ['A', 'B', 'C', 'D'];
+      allow create: if arenaCode in ['A', 'B', 'C', 'D']
+        && incoming().keys().hasAll(['arena_code', 'updated_at', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['arena_code', 'J1', 'J2', 'J3', 'J4', 'J5', 'updated_at', 'createdAt', 'updatedAt'])
+        && isValidArenaRoster(incoming(), arenaCode)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || isActiveJudge());
+      allow update: if arenaCode in ['A', 'B', 'C', 'D']
+        && isValidArenaRoster(incoming(), arenaCode)
+        && incoming().arena_code == existing().arena_code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['J1', 'J2', 'J3', 'J4', 'J5', 'updated_at', 'updatedAt'])
+        && (isAdmin() || isActiveJudge());
+      allow delete: if arenaCode in ['A', 'B', 'C', 'D'] && isAdmin();
     }
   }
 }

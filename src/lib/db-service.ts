@@ -605,6 +605,8 @@ class DataService {
   private judges: Judge[] = DEFAULT_JUDGES;
   private athletes: Athlete[] = DEFAULT_ATHLETES;
   private matches: Match[] = DEFAULT_MATCHES;
+  private arenaRosters: Record<string, Record<string, string>> = {};
+  private matchWriteChain: Promise<void> = Promise.resolve();
   private channel: BroadcastChannel | null = null;
   private subscribers: Set<() => void> = new Set();
   private publicListenersStarted = false;
@@ -644,6 +646,7 @@ class DataService {
             if (event.data.athletes) this.athletes = event.data.athletes;
             if (event.data.judges) this.judges = event.data.judges;
             if (event.data.users) this.users = event.data.users;
+            if (event.data.arenaRosters) this.arenaRosters = event.data.arenaRosters;
             this.notify();
           }
         };
@@ -663,6 +666,9 @@ class DataService {
         const localUsers = localStorage.getItem('poomsae_users');
         if (localUsers) this.users = JSON.parse(localUsers);
 
+        const localRosters = localStorage.getItem('poomsae_arena_rosters');
+        if (localRosters) this.arenaRosters = JSON.parse(localRosters);
+
         // Cross-tab fallback listener in case BroadcastChannel is isolated in iframe/browser
         window.addEventListener('storage', (event) => {
           if (!event.key || !event.newValue) return;
@@ -681,6 +687,9 @@ class DataService {
               this.notify();
             } else if (event.key === 'poomsae_users') {
               this.users = JSON.parse(event.newValue);
+              this.notify();
+            } else if (event.key === 'poomsae_arena_rosters') {
+              this.arenaRosters = JSON.parse(event.newValue);
               this.notify();
             }
           } catch {
@@ -815,11 +824,11 @@ class DataService {
     );
     this.unsubscribers.push(unsubSettings);
 
-    // 2. Live matches stream (bounded with limit(100) and matching arena_code rule)
+    // 2. Live matches stream (bounded with limit(500) and matching arena_code rule)
     const matchesQuery = query(
       collection(db, 'matches'),
       where('arena_code', 'in', ['A', 'B', 'C', 'D']),
-      limit(100)
+      limit(500)
     );
     const unsubMatches = onSnapshot(
       matchesQuery,
@@ -850,7 +859,41 @@ class DataService {
     );
     this.unsubscribers.push(unsubMatches);
 
-    // 3. Live verified athletes stream (when no authenticated staff listener is active)
+    // 3. Public non-PII arena referee display names (/arena_rosters)
+    const rostersQuery = query(
+      collection(db, 'arena_rosters'),
+      where('arena_code', 'in', ['A', 'B', 'C', 'D']),
+      limit(8)
+    );
+    const unsubRosters = onSnapshot(
+      rostersQuery,
+      (snapshot) => {
+        const nextRosters: Record<string, Record<string, string>> = {};
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const arenaCode = String(data.arena_code || d.id);
+          const slots: Record<string, string> = {};
+          (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
+            if (typeof data[pos] === 'string' && data[pos].trim()) {
+              slots[pos] = data[pos].trim();
+            }
+          });
+          nextRosters[arenaCode] = slots;
+        });
+        this.arenaRosters = nextRosters;
+        this.broadcast('SYNC_STATE');
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'arena_rosters');
+        } catch {
+          // Non-fatal fallback to local state
+        }
+      }
+    );
+    this.unsubscribers.push(unsubRosters);
+
+    // 4. Live verified athletes stream (when no authenticated staff listener is active)
     if (!this.canWriteToFirestore()) {
       this.initPublicAthletesListener();
     }
@@ -952,9 +995,10 @@ class DataService {
           }
         }
 
-        // Ensure SHA-256 judge & staff (admin/operator) login credentials are available in Firestore
+        // Ensure SHA-256 judge & staff (admin/operator) login credentials and public arena rosters are available in Firestore
         void this.syncAllJudgeCredentialsToFirestore(false);
         void this.syncAllStaffCredentialsToFirestore(false);
+        void this.syncArenaRostersToFirestore();
       }
 
       this.broadcast('SYNC_STATE');
@@ -1499,6 +1543,133 @@ class DataService {
     );
   }
 
+  private enqueueMatchWrite(task: () => Promise<void>): Promise<void> {
+    const next = this.matchWriteChain.then(task, task);
+    this.matchWriteChain = next.catch(() => {});
+    return next;
+  }
+
+  public getArenaRoster(arenaCode: string): Record<string, string> {
+    return { ...(this.arenaRosters[arenaCode] || {}) };
+  }
+
+  public hasCloudJudges(): boolean {
+    return this.hasReceivedCloudJudges || this.firestoreSyncedDocs.judges.size > 0;
+  }
+
+  public async syncArenaRostersToFirestore(): Promise<void> {
+    if (!this.canWriteToFirestore() || !this.isFirebaseAdmin) return;
+    const nowIso = new Date().toISOString();
+    const arenas: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+
+    for (const arenaCode of arenas) {
+      const slots: Record<string, string | null> = {
+        J1: null,
+        J2: null,
+        J3: null,
+        J4: null,
+        J5: null,
+      };
+      this.judges
+        .filter((j) => j.assigned_arena === arenaCode && !j.is_backup && j.status === 'active')
+        .forEach((j) => {
+          const pos = normalizeJudgePosition(j.position);
+          if (pos in slots && j.name.trim()) {
+            slots[pos] = j.name.trim().slice(0, 120);
+          }
+        });
+
+      const localClean: Record<string, string> = {};
+      (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
+        if (slots[pos]) localClean[pos] = slots[pos] as string;
+      });
+      this.arenaRosters = { ...this.arenaRosters, [arenaCode]: localClean };
+
+      try {
+        const ref = doc(db, 'arena_rosters', arenaCode);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          const existingData = snap.data() as Record<string, unknown>;
+          const unchanged = (['J1', 'J2', 'J3', 'J4', 'J5'] as const).every(
+            (pos) => (existingData[pos] ?? null) === slots[pos]
+          );
+          if (unchanged) continue;
+          await updateDoc(ref, {
+            ...slots,
+            updated_at: nowIso,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, {
+            arena_code: arenaCode,
+            ...slots,
+            updated_at: nowIso,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.WRITE, `arena_rosters/${arenaCode}`);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+    this.broadcast('SYNC_STATE');
+  }
+
+  public async reportActiveJudgeToRoster(
+    arenaCode: string,
+    position: string,
+    judgeName: string
+  ): Promise<void> {
+    if (!['A', 'B', 'C', 'D'].includes(arenaCode)) return;
+    const pos = normalizeJudgePosition(position);
+    if (!['J1', 'J2', 'J3', 'J4', 'J5'].includes(pos)) return;
+    const cleanName = (judgeName || '').trim().slice(0, 120);
+    if (!cleanName || cleanName.startsWith('Juri (')) return;
+
+    this.arenaRosters = {
+      ...this.arenaRosters,
+      [arenaCode]: {
+        ...(this.arenaRosters[arenaCode] || {}),
+        [pos]: cleanName,
+      },
+    };
+    this.broadcast('SYNC_STATE');
+
+    if (!this.canWriteJudgeScoreToFirestore()) return;
+
+    const nowIso = new Date().toISOString();
+    const ref = doc(db, 'arena_rosters', arenaCode);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        if (snap.data()?.[pos] === cleanName) return;
+        await updateDoc(ref, {
+          [pos]: cleanName,
+          updated_at: nowIso,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          arena_code: arenaCode,
+          [pos]: cleanName,
+          updated_at: nowIso,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `arena_rosters/${arenaCode}`);
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
   private broadcast(type: string) {
     if (typeof window !== 'undefined') {
       try {
@@ -1507,6 +1678,7 @@ class DataService {
         localStorage.setItem('poomsae_athletes', JSON.stringify(this.athletes));
         localStorage.setItem('poomsae_judges', JSON.stringify(this.judges));
         localStorage.setItem('poomsae_users', JSON.stringify(this.users));
+        localStorage.setItem('poomsae_arena_rosters', JSON.stringify(this.arenaRosters));
 
         if (this.channel) {
           this.channel.postMessage({
@@ -1516,6 +1688,7 @@ class DataService {
             athletes: this.athletes,
             judges: this.judges,
             users: this.users,
+            arenaRosters: this.arenaRosters,
           });
         }
       } catch (err) {
@@ -1632,6 +1805,25 @@ class DataService {
     return unsub;
   }
 
+  private async ensureAthleteExistsInFirestore(
+    safeAthleteId: string,
+    fallbackAthlete?: Athlete | null
+  ): Promise<boolean> {
+    if (this.firestoreSyncedDocs.athletes.has(safeAthleteId)) return true;
+    const athRef = doc(db, 'athletes', safeAthleteId);
+    const snap = await getDoc(athRef);
+    if (snap.exists()) {
+      this.firestoreSyncedDocs.athletes.add(safeAthleteId);
+      return true;
+    }
+    const ath =
+      this.athletes.find((a) => sanitizeId(a.id, 'ath') === safeAthleteId) || fallbackAthlete;
+    if (!ath) return false;
+    await setDoc(athRef, toAthletePayload({ ...ath, id: safeAthleteId }, true));
+    this.firestoreSyncedDocs.athletes.add(safeAthleteId);
+    return true;
+  }
+
   private persistMatchUpdate(
     match: Match,
     partialUpdate: Record<string, unknown>,
@@ -1640,45 +1832,46 @@ class DataService {
     const allowed = isJudgeScoring ? this.canWriteJudgeScoreToFirestore() : this.canWriteToFirestore();
     if (!allowed) return;
     const safeId = sanitizeId(match.id, 'match');
-    const ref = doc(db, 'matches', safeId);
+    const safeAthleteId = sanitizeId(match.athlete_id, 'ath');
 
-    if (this.firestoreSyncedDocs.matches.has(safeId) || (isJudgeScoring && !this.canWriteToFirestore())) {
-      updateDoc(ref, {
-        ...partialUpdate,
-        updated_at: match.updated_at.slice(0, 64),
-        updatedAt: serverTimestamp(),
-      }).catch((error) => {
+    void this.enqueueMatchWrite(async () => {
+      const ref = doc(db, 'matches', safeId);
+      const latestMatch =
+        this.matches.find((m) => m.id === match.id || sanitizeId(m.id, 'match') === safeId) || match;
+
+      try {
+        let docExists = this.firestoreSyncedDocs.matches.has(safeId);
+        if (!docExists) {
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            this.firestoreSyncedDocs.matches.add(safeId);
+            docExists = true;
+          }
+        }
+
+        if (docExists || (isJudgeScoring && !this.canWriteToFirestore())) {
+          await updateDoc(ref, {
+            ...partialUpdate,
+            updated_at: (latestMatch.updated_at || new Date().toISOString()).slice(0, 64),
+            updatedAt: serverTimestamp(),
+          });
+          this.firestoreSyncedDocs.matches.add(safeId);
+        } else {
+          await this.ensureAthleteExistsInFirestore(safeAthleteId, latestMatch.athlete);
+          await setDoc(
+            ref,
+            toMatchPayload({ ...latestMatch, id: safeId, athlete_id: safeAthleteId }, true)
+          );
+          this.firestoreSyncedDocs.matches.add(safeId);
+        }
+      } catch (error) {
         try {
           handleFirestoreError(error, OperationType.UPDATE, `matches/${safeId}`);
         } catch {
           // Logged via handleFirestoreError
         }
-      });
-    } else {
-      // Ensure athlete exists in Firestore in the same atomic batch
-      const batch = writeBatch(db);
-      const safeAthleteId = sanitizeId(match.athlete_id, 'ath');
-      if (!this.firestoreSyncedDocs.athletes.has(safeAthleteId)) {
-        const ath = this.athletes.find((a) => a.id === match.athlete_id) || match.athlete;
-        if (ath) {
-          batch.set(doc(db, 'athletes', safeAthleteId), toAthletePayload({ ...ath, id: safeAthleteId }, true));
-        }
       }
-      batch.set(ref, toMatchPayload({ ...match, id: safeId, athlete_id: safeAthleteId }, true));
-      batch
-        .commit()
-        .then(() => {
-          this.firestoreSyncedDocs.athletes.add(safeAthleteId);
-          this.firestoreSyncedDocs.matches.add(safeId);
-        })
-        .catch((error) => {
-          try {
-            handleFirestoreError(error, OperationType.CREATE, `matches/${safeId}`);
-          } catch {
-            // Logged via handleFirestoreError
-          }
-        });
-    }
+    });
   }
 
   public setActiveMatch(matchId: string, arenaCode: string) {
@@ -2087,7 +2280,10 @@ class DataService {
     if (this.canWriteToFirestore() && this.isFirebaseAdmin) {
       this.judges
         .filter((j) => j.id === backup.id || (j.assigned_arena === arenaCode && j.is_backup))
-        .forEach((j) => this.updateJudge(j));
+        .forEach((j) => {
+          void this.updateJudge(j);
+        });
+      void this.syncArenaRostersToFirestore();
     }
   }
 
@@ -2386,6 +2582,7 @@ class DataService {
       }
       this.firestoreSyncedDocs.judges.add(safeId);
       await this.syncJudgeCredential(normalized, prevJudge);
+      void this.syncArenaRostersToFirestore();
       return { ok: true, syncedToCloud: true };
     } catch (error) {
       try {
@@ -2442,6 +2639,7 @@ class DataService {
         }
       }
 
+      void this.syncArenaRostersToFirestore();
       return { ok: true, syncedToCloud: true };
     } catch (error) {
       try {
@@ -2465,6 +2663,7 @@ class DataService {
         .then(() => {
           this.firestoreSyncedDocs.judges.add(safeId);
           void this.syncJudgeCredential(normalized);
+          void this.syncArenaRostersToFirestore();
         })
         .catch((error) => {
           try {
@@ -2534,7 +2733,7 @@ class DataService {
     }
   }
 
-  // Add matches to schedule (ensuring referenced athletes exist atomically)
+  // Add matches to schedule (safely checking existing docs so createdAt rules are never violated)
   public addMatches(newMatches: Match[]) {
     const normalized = newMatches.map((m) => ({
       ...m,
@@ -2545,33 +2744,64 @@ class DataService {
     this.broadcast('SYNC_STATE');
 
     if (this.canWriteToFirestore() && normalized.length > 0) {
-      const batch = writeBatch(db);
-      const addedAthleteIds = new Set<string>();
-
-      normalized.forEach((m) => {
-        if (!this.firestoreSyncedDocs.athletes.has(m.athlete_id) && !addedAthleteIds.has(m.athlete_id)) {
-          const ath = this.athletes.find((a) => sanitizeId(a.id, 'ath') === m.athlete_id) || m.athlete;
-          if (ath) {
-            batch.set(doc(db, 'athletes', m.athlete_id), toAthletePayload({ ...ath, id: m.athlete_id }, true));
-            addedAthleteIds.add(m.athlete_id);
+      void this.enqueueMatchWrite(async () => {
+        try {
+          // 1. Verify referenced athletes exist in Firestore without overwriting existing docs' createdAt
+          const uniqueAthleteIds = Array.from(new Set(normalized.map((m) => m.athlete_id)));
+          for (const athId of uniqueAthleteIds) {
+            const sampleMatch = normalized.find((m) => m.athlete_id === athId);
+            await this.ensureAthleteExistsInFirestore(athId, sampleMatch?.athlete);
           }
-        }
-        batch.set(doc(db, 'matches', m.id), toMatchPayload(m, true));
-      });
 
-      batch
-        .commit()
-        .then(() => {
-          addedAthleteIds.forEach((id) => this.firestoreSyncedDocs.athletes.add(id));
-          normalized.forEach((m) => this.firestoreSyncedDocs.matches.add(m.id));
-        })
-        .catch((error) => {
+          // 2. Write each match using its latest in-memory state (captures immediate setActiveMatch)
+          const CHUNK_SIZE = 200;
+          for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
+            const chunk = normalized.slice(i, i + CHUNK_SIZE);
+            const batch = writeBatch(db);
+            let batchOps = 0;
+
+            for (const item of chunk) {
+              const latestMatch =
+                this.matches.find((m) => sanitizeId(m.id, 'match') === item.id) || item;
+              const matchRef = doc(db, 'matches', item.id);
+
+              let alreadyExists = this.firestoreSyncedDocs.matches.has(item.id);
+              if (!alreadyExists) {
+                const existingSnap = await getDoc(matchRef);
+                if (existingSnap.exists()) {
+                  this.firestoreSyncedDocs.matches.add(item.id);
+                  alreadyExists = true;
+                }
+              }
+
+              if (alreadyExists) {
+                batch.update(matchRef, {
+                  status: latestMatch.status,
+                  is_current: Boolean(latestMatch.is_current),
+                  active_form: latestMatch.active_form === 2 ? 2 : 1,
+                  operator_notes: clampString(latestMatch.operator_notes, 300),
+                  updated_at: (latestMatch.updated_at || new Date().toISOString()).slice(0, 64),
+                  updatedAt: serverTimestamp(),
+                });
+              } else {
+                batch.set(matchRef, toMatchPayload(latestMatch, true));
+              }
+              batchOps++;
+            }
+
+            if (batchOps > 0) {
+              await batch.commit();
+              chunk.forEach((m) => this.firestoreSyncedDocs.matches.add(m.id));
+            }
+          }
+        } catch (error) {
           try {
             handleFirestoreError(error, OperationType.CREATE, 'matches');
           } catch {
             // Logged via handleFirestoreError
           }
-        });
+        }
+      });
     }
   }
 

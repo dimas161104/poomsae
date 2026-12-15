@@ -54,6 +54,9 @@ export default function MediaProjectorPage() {
   const [arenaMatches, setArenaMatches] = useState<Match[]>(() => dbService.getMatches('A'));
   const [athletesList, setAthletesList] = useState<Athlete[]>(() => dbService.getAthletes());
   const [judgesList, setJudgesList] = useState<Judge[]>(() => dbService.getJudges());
+  const [arenaRoster, setArenaRoster] = useState<Record<string, string>>(() =>
+    dbService.getArenaRoster('A')
+  );
   const [highlightedJudges, setHighlightedJudges] = useState<Record<string, boolean>>({});
   const [scorePulse, setScorePulse] = useState(false);
   const prevScoreSnapshotRef = useRef<{
@@ -94,6 +97,7 @@ export default function MediaProjectorPage() {
       setArenaMatches(dbService.getMatches(effectiveArena));
       setAthletesList(dbService.getAthletes());
       setJudgesList(dbService.getJudges());
+      setArenaRoster(dbService.getArenaRoster(effectiveArena));
     };
 
     handleSync();
@@ -279,21 +283,29 @@ export default function MediaProjectorPage() {
   ).toUpperCase();
 
   // Referee names footer line (matches "Referee : Name 1 | Name 2 | ...")
+  // Priority: 1) Judge who actually submitted score on this match, 2) Live public /arena_rosters,
+  // 3) Synced cloud judges (when Admin session), 4) Position fallback (J1..J5) — never stale hardcoded names
   const arenaJudges = judgesList.filter(
     (j) => j.assigned_arena === selectedArena && !j.is_backup && j.status === 'active'
   );
-  const fallbackJudges = judgesList.filter((j) => !j.is_backup && j.status === 'active');
+  const hasRealRosterOrCloudJudges =
+    Object.keys(arenaRoster).length > 0 || dbService.hasCloudJudges();
   const refereeNames = positions.map((pos) => {
     const submittedName = isSpeedKick
       ? speedKickScores[pos]?.judge_name
-      : activeFormResult.details[pos]?.judge_name;
+      : activeFormResult.details[pos]?.judge_name ||
+        currentMatch?.scores?.form1_scores?.[pos]?.judge_name ||
+        currentMatch?.scores?.form2_scores?.[pos]?.judge_name;
     if (submittedName && !submittedName.startsWith('Juri (')) {
       return submittedName;
     }
+    if (arenaRoster[pos]) {
+      return arenaRoster[pos];
+    }
     const matchedArenaJudge = arenaJudges.find((j) => j.position === pos);
-    if (matchedArenaJudge) return matchedArenaJudge.name;
-    const matchedAnyJudge = fallbackJudges.find((j) => j.position === pos);
-    if (matchedAnyJudge) return matchedAnyJudge.name;
+    if (hasRealRosterOrCloudJudges && matchedArenaJudge) {
+      return matchedArenaJudge.name;
+    }
     return submittedName || pos;
   });
 

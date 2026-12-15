@@ -361,6 +361,23 @@
         "waktu": { "type": "string", "format": "date-time" }
       },
       "required": ["pesan", "createdBy", "waktu"]
+    },
+    "ArenaRoster": {
+      "title": "ArenaRoster",
+      "description": "Public non-PII active referee display names per arena (J1-J5) for Media Projector scoreboard.",
+      "type": "object",
+      "properties": {
+        "arena_code": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "J1": { "type": "string", "maxLength": 120 },
+        "J2": { "type": "string", "maxLength": 120 },
+        "J3": { "type": "string", "maxLength": 120 },
+        "J4": { "type": "string", "maxLength": 120 },
+        "J5": { "type": "string", "maxLength": 120 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["arena_code", "updated_at", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -407,6 +424,10 @@
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/Match" },
       "description": "Live arena matches, judge scores, and final WT standings."
+    },
+    "/arena_rosters/{arenaCode}": {
+      "schema": { "$ref": "#/entities/ArenaRoster" },
+      "description": "Public non-PII referee names per arena (J1-J5) displayed on Media Projector screens."
     },
     "/tes/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionTest" },
