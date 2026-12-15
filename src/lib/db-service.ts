@@ -547,6 +547,17 @@ function toUserPayload(u: User, isCreate: boolean): Record<string, unknown> {
   return base;
 }
 
+function sanitizeEmbeddedAthlete(a: Athlete | null | undefined): Record<string, unknown> | null {
+  if (!a || typeof a !== 'object') return null;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(a)) {
+    if (v !== undefined) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
 function toMatchPayload(m: Match, isCreate: boolean): Record<string, unknown> {
   const safeId = sanitizeId(m.id, 'match');
   const safeAthleteId = sanitizeId(m.athlete_id, 'ath');
@@ -561,7 +572,7 @@ function toMatchPayload(m: Match, isCreate: boolean): Record<string, unknown> {
   const base: Record<string, unknown> = {
     match_number: Math.max(1, Math.min(10000, Math.round(Number(m.match_number) || 1))),
     arena_code: ['A', 'B', 'C', 'D'].includes(m.arena_code) ? m.arena_code : 'A',
-    athlete: m.athlete ?? null,
+    athlete: sanitizeEmbeddedAthlete(m.athlete),
     category_name: (m.category_name || 'Poomsae').slice(0, 160),
     category_type: m.category_type,
     level:
@@ -640,9 +651,13 @@ class DataService {
       try {
         this.channel = new BroadcastChannel('poomsae_sync_bus');
         this.channel.onmessage = (event) => {
-          if (event.data?.type === 'SYNC_STATE') {
+          if (event.data?.type === 'SYNC_STATE' || event.data?.type === 'SYNC_SLICE') {
             if (event.data.settings) this.settings = event.data.settings;
-            if (event.data.matches) this.matches = event.data.matches;
+            if (event.data.matches) {
+              this.matches = event.data.forceReplaceMatches
+                ? event.data.matches
+                : this.mergeIncomingMatchesSafely(this.matches, event.data.matches);
+            }
             if (event.data.athletes) this.athletes = event.data.athletes;
             if (event.data.judges) this.judges = event.data.judges;
             if (event.data.users) this.users = event.data.users;
@@ -677,7 +692,8 @@ class DataService {
               this.settings = JSON.parse(event.newValue);
               this.notify();
             } else if (event.key === 'poomsae_matches') {
-              this.matches = JSON.parse(event.newValue);
+              const incoming = JSON.parse(event.newValue) as Match[];
+              this.matches = this.mergeIncomingMatchesSafely(this.matches, incoming);
               this.notify();
             } else if (event.key === 'poomsae_athletes') {
               this.athletes = JSON.parse(event.newValue);
@@ -783,10 +799,10 @@ class DataService {
             list.push(d.data() as Athlete);
           });
           this.athletes = list;
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('athletes');
         } else if (this.hasReceivedCloudAthletes || this.firestoreSyncedDocs.settings) {
           this.athletes = [];
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('athletes');
         }
       },
       (error) => {
@@ -811,7 +827,7 @@ class DataService {
         if (snapshot.exists()) {
           this.firestoreSyncedDocs.settings = true;
           this.settings = { ...DEFAULT_SETTINGS, ...(snapshot.data() as TournamentSettings) };
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('settings');
         }
       },
       (error) => {
@@ -843,10 +859,10 @@ class DataService {
           });
           list.sort((a, b) => a.match_number - b.match_number);
           this.matches = list;
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('matches');
         } else if (this.hasReceivedCloudMatches || this.firestoreSyncedDocs.settings) {
           this.matches = [];
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('matches');
         }
       },
       (error) => {
@@ -881,7 +897,7 @@ class DataService {
           nextRosters[arenaCode] = slots;
         });
         this.arenaRosters = nextRosters;
-        this.broadcast('SYNC_STATE');
+        this.saveLocalSliceAndNotify('arenaRosters');
       },
       (error) => {
         try {
@@ -919,10 +935,10 @@ class DataService {
             list.push(d.data() as Athlete);
           });
           this.athletes = list;
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('athletes');
         } else if (this.hasReceivedCloudAthletes || this.firestoreSyncedDocs.settings) {
           this.athletes = [];
-          this.broadcast('SYNC_STATE');
+          this.saveLocalSliceAndNotify('athletes');
         }
       },
       (error) => {
@@ -1001,7 +1017,8 @@ class DataService {
         void this.syncArenaRostersToFirestore();
       }
 
-      this.broadcast('SYNC_STATE');
+      this.saveLocalSliceAndNotify('judges');
+      this.saveLocalSliceAndNotify('users');
     };
 
     const promise = run().finally(() => {
@@ -1616,7 +1633,7 @@ class DataService {
         }
       }
     }
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('arenaRosters');
   }
 
   public async reportActiveJudgeToRoster(
@@ -1637,7 +1654,7 @@ class DataService {
         [pos]: cleanName,
       },
     };
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('arenaRosters');
 
     if (!this.canWriteJudgeScoreToFirestore()) return;
 
@@ -1668,6 +1685,88 @@ class DataService {
         // Non-fatal
       }
     }
+  }
+
+  private mergeIncomingMatchesSafely(currentList: Match[], incomingList: Match[]): Match[] {
+    if (!Array.isArray(incomingList)) return currentList;
+    const currentById = new Map(currentList.map((m) => [m.id, m]));
+    return incomingList.map((inc) => {
+      const cur = currentById.get(inc.id);
+      if (!cur) return inc;
+      const curTs = cur.updated_at || '';
+      const incTs = inc.updated_at || '';
+      // Never regress a match to an older cross-tab copy when local already has a newer timestamp
+      if (curTs && incTs && curTs > incTs) {
+        return cur;
+      }
+      return inc;
+    });
+  }
+
+  private saveLocalSliceAndNotify(
+    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters'
+  ) {
+    if (typeof window !== 'undefined') {
+      try {
+        const keyMap: Record<typeof slice, string> = {
+          settings: 'poomsae_settings',
+          matches: 'poomsae_matches',
+          athletes: 'poomsae_athletes',
+          judges: 'poomsae_judges',
+          users: 'poomsae_users',
+          arenaRosters: 'poomsae_arena_rosters',
+        };
+        const valueMap: Record<typeof slice, unknown> = {
+          settings: this.settings,
+          matches: this.matches,
+          athletes: this.athletes,
+          judges: this.judges,
+          users: this.users,
+          arenaRosters: this.arenaRosters,
+        };
+        localStorage.setItem(keyMap[slice], JSON.stringify(valueMap[slice]));
+      } catch (err) {
+        console.warn('Local cache save failed:', err);
+      }
+    }
+    this.notify();
+  }
+
+  private broadcastSlice(
+    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters',
+    forceReplaceMatches = false
+  ) {
+    if (typeof window !== 'undefined') {
+      try {
+        const keyMap: Record<typeof slice, string> = {
+          settings: 'poomsae_settings',
+          matches: 'poomsae_matches',
+          athletes: 'poomsae_athletes',
+          judges: 'poomsae_judges',
+          users: 'poomsae_users',
+          arenaRosters: 'poomsae_arena_rosters',
+        };
+        const valueMap: Record<typeof slice, unknown> = {
+          settings: this.settings,
+          matches: this.matches,
+          athletes: this.athletes,
+          judges: this.judges,
+          users: this.users,
+          arenaRosters: this.arenaRosters,
+        };
+        localStorage.setItem(keyMap[slice], JSON.stringify(valueMap[slice]));
+        if (this.channel) {
+          this.channel.postMessage({
+            type: 'SYNC_SLICE',
+            [slice]: valueMap[slice],
+            ...(forceReplaceMatches ? { forceReplaceMatches: true } : {}),
+          });
+        }
+      } catch (err) {
+        console.warn('Slice broadcast failed:', err);
+      }
+    }
+    this.notify();
   }
 
   private broadcast(type: string) {
@@ -1890,7 +1989,7 @@ class DataService {
       return m;
     });
 
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches');
 
     if (this.canWriteToFirestore()) {
       this.matches
@@ -1924,7 +2023,7 @@ class DataService {
       return m;
     });
 
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches');
 
     const match = this.matches.find((m) => m.id === matchId);
     if (match && this.canWriteToFirestore()) {
@@ -1941,7 +2040,7 @@ class DataService {
     this.matches = this.matches.map((m) =>
       m.id === matchId ? { ...m, active_form: activeForm, updated_at: now } : m
     );
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches');
 
     const match = this.matches.find((m) => m.id === matchId);
     if (match && this.canWriteToFirestore()) {
@@ -1998,23 +2097,19 @@ class DataService {
       };
     };
 
-    // Optimistic local state update (immutably cloned) so same-browser tabs update immediately
-    const optimisticMatch = buildMergedMatch(existingLocal);
-    this.matches = this.matches.map((m) => (m.id === matchId ? optimisticMatch : m));
-    this.broadcast('SYNC_STATE');
-
     if (!this.canWriteJudgeScoreToFirestore()) {
       return {
         ok: true,
         syncedToCloud: false,
-        error: 'Sesi cloud juri belum aktif. Nilai tersimpan lokal di perangkat ini.',
+        error: 'Sesi cloud juri belum aktif. Login ulang dengan Kode Juri & PIN lalu klik Kirim Ulang.',
       };
     }
 
+    const optimisticMatch = buildMergedMatch(existingLocal);
     const safeId = sanitizeId(existingLocal.id, 'match');
     const ref = doc(db, 'matches', safeId);
 
-    try {
+    const runCloudTx = async (): Promise<{ syncedMatch: Match | null; notFoundOnCloud: boolean }> => {
       let syncedMatch: Match | null = null;
       let notFoundOnCloud = false;
 
@@ -2071,22 +2166,33 @@ class DataService {
         syncedMatch = merged;
       });
 
-      if (notFoundOnCloud) {
+      return { syncedMatch, notFoundOnCloud };
+    };
+
+    try {
+      let txResult = await runCloudTx();
+      if (txResult.notFoundOnCloud) {
+        // Brief retry in case Operator just activated the match moments ago
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        txResult = await runCloudTx();
+      }
+
+      if (txResult.notFoundOnCloud) {
         return {
           ok: true,
           syncedToCloud: false,
           error:
-            'Partai belum tersinkron ke cloud. Pastikan Admin/Operator sudah menekan tombol Sinkron Cloud.',
+            'Partai belum tersinkron ke server cloud. Pastikan Operator login dengan PIN Operator dan klik ulang atlet aktif.',
         };
       }
 
-      if (syncedMatch) {
-        const authoritativeMatch: Match = syncedMatch;
+      if (txResult.syncedMatch) {
+        const authoritativeMatch: Match = txResult.syncedMatch;
         this.firestoreSyncedDocs.matches.add(safeId);
         this.matches = this.matches.map((m) =>
           m.id === matchId || m.id === authoritativeMatch.id ? authoritativeMatch : m
         );
-        this.broadcast('SYNC_STATE');
+        this.broadcastSlice('matches');
       }
 
       return { ok: true, syncedToCloud: true };
@@ -2156,22 +2262,19 @@ class DataService {
       };
     };
 
-    const optimisticMatch = buildMergedSpeedKick(existingLocal);
-    this.matches = this.matches.map((m) => (m.id === matchId ? optimisticMatch : m));
-    this.broadcast('SYNC_STATE');
-
     if (!this.canWriteJudgeScoreToFirestore()) {
       return {
         ok: true,
         syncedToCloud: false,
-        error: 'Sesi cloud juri belum aktif. Nilai tersimpan lokal di perangkat ini.',
+        error: 'Sesi cloud juri belum aktif. Login ulang dengan Kode Juri & PIN lalu klik Kirim Ulang.',
       };
     }
 
+    const optimisticMatch = buildMergedSpeedKick(existingLocal);
     const safeId = sanitizeId(existingLocal.id, 'match');
     const ref = doc(db, 'matches', safeId);
 
-    try {
+    const runCloudTx = async (): Promise<{ syncedMatch: Match | null; notFoundOnCloud: boolean }> => {
       let syncedMatch: Match | null = null;
       let notFoundOnCloud = false;
 
@@ -2225,22 +2328,32 @@ class DataService {
         syncedMatch = merged;
       });
 
-      if (notFoundOnCloud) {
+      return { syncedMatch, notFoundOnCloud };
+    };
+
+    try {
+      let txResult = await runCloudTx();
+      if (txResult.notFoundOnCloud) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        txResult = await runCloudTx();
+      }
+
+      if (txResult.notFoundOnCloud) {
         return {
           ok: true,
           syncedToCloud: false,
           error:
-            'Partai belum tersinkron ke cloud. Pastikan Admin/Operator sudah menekan tombol Sinkron Cloud.',
+            'Partai belum tersinkron ke server cloud. Pastikan Operator login dengan PIN Operator dan klik ulang atlet aktif.',
         };
       }
 
-      if (syncedMatch) {
-        const authoritativeMatch: Match = syncedMatch;
+      if (txResult.syncedMatch) {
+        const authoritativeMatch: Match = txResult.syncedMatch;
         this.firestoreSyncedDocs.matches.add(safeId);
         this.matches = this.matches.map((m) =>
           m.id === matchId || m.id === authoritativeMatch.id ? authoritativeMatch : m
         );
-        this.broadcast('SYNC_STATE');
+        this.broadcastSlice('matches');
       }
 
       return { ok: true, syncedToCloud: true };
@@ -2741,7 +2854,7 @@ class DataService {
       athlete_id: sanitizeId(m.athlete_id, 'ath'),
     }));
     this.matches = [...this.matches, ...normalized];
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches');
 
     if (this.canWriteToFirestore() && normalized.length > 0) {
       void this.enqueueMatchWrite(async () => {
@@ -2829,7 +2942,7 @@ class DataService {
         updated_at: now,
       };
     });
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches', true);
 
     if (!this.canWriteToFirestore()) {
       return { ok: true, syncedToCloud: false };
@@ -2895,7 +3008,7 @@ class DataService {
       completed_at: null,
       updated_at: now,
     }));
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches', true);
 
     if (!this.canWriteToFirestore()) {
       return { ok: true, clearedCount: localCount, syncedToCloud: false };
@@ -2970,7 +3083,7 @@ class DataService {
     );
     this.firestoreSyncedDocs.matches.delete(safeId);
     this.hasReceivedCloudMatches = true;
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches', true);
 
     if (!this.canWriteToFirestore()) {
       return { ok: true, syncedToCloud: false };
@@ -3011,7 +3124,7 @@ class DataService {
     this.matches = [];
     this.firestoreSyncedDocs.matches.clear();
     this.hasReceivedCloudMatches = true;
-    this.broadcast('SYNC_STATE');
+    this.broadcastSlice('matches', true);
 
     if (!this.canWriteToFirestore()) {
       return { ok: true, deletedCount: localCount, syncedToCloud: false };

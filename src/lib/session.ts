@@ -118,8 +118,8 @@ export function getRoleSession<R extends PortalRole>(role: R): RoleSessionMap[R]
 
   if (typeof window !== 'undefined') {
     for (const store of [
-      () => window.localStorage,
       () => window.sessionStorage,
+      () => window.localStorage,
     ]) {
       try {
         const raw = store().getItem(storageKey);

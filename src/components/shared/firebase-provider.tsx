@@ -31,6 +31,8 @@ export interface JudgePinSignInResult {
   error?: string;
   judgeName?: string;
   judgeCode?: string;
+  position?: string;
+  arena?: ArenaCode;
 }
 
 export interface StaffPinSignInResult {
@@ -180,16 +182,6 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         console.warn('Staff session restore notice:', err);
       }
 
-      if (activeStaffSession) {
-        const isStaffAdmin = activeStaffSession.role === 'admin';
-        setIsAdminUser(isStaffAdmin);
-        setStaffRole(activeStaffSession.role);
-        setStaffSession(activeStaffSession);
-        setJudgeSession(null);
-        dbService.setAuthContext(firebaseUser, isStaffAdmin, activeStaffSession.role, false, true);
-        return;
-      }
-
       let activeJudgeSession: JudgeSessionRecord | null = null;
       try {
         const sessionSnap = await getDoc(doc(db, 'judge_sessions', firebaseUser.uid));
@@ -212,6 +204,29 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (err) {
         console.warn('Judge session restore notice:', err);
+      }
+
+      if (activeStaffSession) {
+        const isStaffAdmin = activeStaffSession.role === 'admin';
+        setIsAdminUser(isStaffAdmin);
+        setStaffRole(activeStaffSession.role);
+        setStaffSession(activeStaffSession);
+        setJudgeSession(activeJudgeSession);
+        dbService.setAuthContext(
+          firebaseUser,
+          isStaffAdmin,
+          activeStaffSession.role,
+          Boolean(activeJudgeSession),
+          true
+        );
+        if (activeJudgeSession) {
+          void dbService.reportActiveJudgeToRoster(
+            activeJudgeSession.arena,
+            activeJudgeSession.position,
+            activeJudgeSession.judge_name
+          );
+        }
+        return;
       }
 
       const resolvedRole: StaffRole = activeJudgeSession ? 'juri' : 'viewer';
@@ -427,8 +442,19 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           };
         }
 
-        const validPosition = normalizeJudgePosition(position);
-        const validArena: ArenaCode = (['A', 'B', 'C', 'D'].includes(arena) ? arena : 'A') as ArenaCode;
+        const credPositionRaw = String(credData.position || '').trim();
+        const credPosition = credPositionRaw ? normalizeJudgePosition(credPositionRaw) : 'J1';
+        const validPosition =
+          !position || position === 'AUTO'
+            ? credPosition
+            : normalizeJudgePosition(position);
+        const credArena =
+          typeof credData.assigned_arena === 'string' && ['A', 'B', 'C', 'D'].includes(credData.assigned_arena)
+            ? (credData.assigned_arena as ArenaCode)
+            : null;
+        const validArena: ArenaCode = (
+          ['A', 'B', 'C', 'D'].includes(arena) ? arena : credArena || 'A'
+        ) as ArenaCode;
         const sessionRef = doc(db, 'judge_sessions', activeUser.uid);
         const existingSessionSnap = await getDoc(sessionRef);
 
@@ -480,7 +506,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         dbService.setAuthContext(activeUser, keepAdmin, keepAdmin ? 'admin' : 'juri', true, Boolean(staffSession));
         void dbService.reportActiveJudgeToRoster(validArena, validPosition, judgeName);
 
-        return { ok: true, judgeName, judgeCode: verifiedCode };
+        return { ok: true, judgeName, judgeCode: verifiedCode, position: validPosition, arena: validArena };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal memverifikasi Kode Juri & PIN.';
         setAuthError(message);
@@ -606,10 +632,15 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
         const nextIsAdmin = credRole === 'admin' || Boolean(activeUser.emailVerified && isAdminUser);
         setStaffSession(nextSession);
-        setJudgeSession(null);
         setIsAdminUser(nextIsAdmin);
         setStaffRole(nextIsAdmin ? 'admin' : 'operator');
-        dbService.setAuthContext(activeUser, nextIsAdmin, nextIsAdmin ? 'admin' : 'operator', false, true);
+        dbService.setAuthContext(
+          activeUser,
+          nextIsAdmin,
+          nextIsAdmin ? 'admin' : 'operator',
+          Boolean(judgeSession),
+          true
+        );
 
         return {
           ok: true,
@@ -626,7 +657,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         setAuthLoading(false);
       }
     },
-    [ensureSignedInAnonymousOrCurrent, isAdminUser]
+    [ensureSignedInAnonymousOrCurrent, isAdminUser, judgeSession]
   );
 
   const signOutFirebase = useCallback(async () => {

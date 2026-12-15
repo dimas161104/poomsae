@@ -62,11 +62,11 @@ function LoginContent() {
   const [operatorPin, setOperatorPin] = useState('');
   const [operatorArena, setOperatorArena] = useState<ArenaCode>('A');
 
-  // Juri state
-  const [juriCode, setJuriCode] = useState('J-2025-003');
-  const [juriPins, setJuriPins] = useState(['3', '6', '4', '7', '5', '8']);
+  // Juri state (kosong secara default & posisi otomatis mengikuti akun juri agar J1/J2 tidak salah masuk ke J3)
+  const [juriCode, setJuriCode] = useState('');
+  const [juriPins, setJuriPins] = useState(['', '', '', '', '', '']);
   const [juriArena, setJuriArena] = useState<ArenaCode>('A');
-  const [juriPosition, setJuriPosition] = useState<string>('J3');
+  const [juriPosition, setJuriPosition] = useState<string>('AUTO');
   const pinRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Monitor / Media state
@@ -160,8 +160,8 @@ function LoginContent() {
         judge_code: authResult.judgeCode || juriCode.trim().toUpperCase(),
         judge_name: authResult.judgeName,
         pin: pinStr,
-        arena: juriArena,
-        position: juriPosition,
+        arena: authResult.arena || juriArena,
+        position: authResult.position || (juriPosition === 'AUTO' ? 'J1' : juriPosition),
       });
       router.push('/juri');
     } catch {
@@ -521,6 +521,7 @@ function LoginContent() {
                       value={juriPosition}
                       onChange={(e) => setJuriPosition(e.target.value)}
                     >
+                      <option value="AUTO">Otomatis (Sesuai Akun Juri)</option>
                       <option value="J1">Juri 1 (J1)</option>
                       <option value="J2">Juri 2 (J2)</option>
                       <option value="J3">Juri 3 (J3)</option>

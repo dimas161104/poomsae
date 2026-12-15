@@ -147,7 +147,7 @@ export default function JudgeStationPage() {
   } = useFirebaseAuth();
   const [selectedArena, setSelectedArena] = useState<ArenaCode>('A');
   const [judgePosition, setJudgePosition] = useState<string>('J1');
-  const [judgeName, setJudgeName] = useState<string>('Bambang Sudibyo');
+  const [judgeName, setJudgeName] = useState<string>('Juri');
   const [activeFormTab, setActiveFormTab] = useState<1 | 2>(1);
   const [mode, setMode] = useState<'poomsae' | 'speed_kick'>('poomsae');
   const autoReconnectAttemptedRef = useRef(false);
@@ -205,22 +205,33 @@ export default function JudgeStationPage() {
           setJudgeName(`Juri (${sess.judge_code})`);
         }
       });
+      if (sess.judge_name && sess.position && sess.arena) {
+        void dbService.reportActiveJudgeToRoster(sess.arena, sess.position, sess.judge_name);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (judgeSession) {
-      queueMicrotask(() => {
-        if (judgeSession.judge_name) setJudgeName(judgeSession.judge_name);
-        if (judgeSession.position) setJudgePosition(judgeSession.position);
-        if (judgeSession.arena) setSelectedArena(judgeSession.arena);
-      });
-      void dbService.reportActiveJudgeToRoster(
-        judgeSession.arena,
-        judgeSession.position,
-        judgeSession.judge_name
-      );
-    }
+    if (!judgeSession) return;
+    // Never let another tab's shared Firebase judgeSession hijack this tab's own sessionStorage identity
+    const tabSess = getRoleSession('juri');
+    const sameJudgeOrUnset =
+      !tabSess ||
+      !tabSess.judge_code ||
+      tabSess.judge_code.trim().toUpperCase() === judgeSession.judge_code.trim().toUpperCase();
+
+    if (!sameJudgeOrUnset) return;
+
+    queueMicrotask(() => {
+      if (judgeSession.judge_name) setJudgeName(judgeSession.judge_name);
+      if (judgeSession.position) setJudgePosition(judgeSession.position);
+      if (judgeSession.arena) setSelectedArena(judgeSession.arena);
+    });
+    void dbService.reportActiveJudgeToRoster(
+      judgeSession.arena,
+      judgeSession.position,
+      judgeSession.judge_name
+    );
   }, [judgeSession]);
 
   useEffect(() => {
@@ -228,7 +239,7 @@ export default function JudgeStationPage() {
     const sess = getRoleSession('juri');
     if (sess?.judge_code && sess?.pin) {
       autoReconnectAttemptedRef.current = true;
-      void signInJudgeWithCodePin(sess.judge_code, sess.pin, sess.arena || 'A', sess.position || 'J1');
+      void signInJudgeWithCodePin(sess.judge_code, sess.pin, sess.arena || 'A', sess.position || 'AUTO');
     }
   }, [authReady, isJudgeCloudSynced, signInJudgeWithCodePin]);
 
@@ -588,6 +599,19 @@ export default function JudgeStationPage() {
     setSubmitNotice(null);
 
     try {
+      // Ensure this tab's cloud judge session is active before submitting (e.g., if another tab signed out/in)
+      if (!dbService.canWriteJudgeScoreToFirestore()) {
+        const tabSess = getRoleSession('juri');
+        if (tabSess?.judge_code && tabSess?.pin) {
+          await signInJudgeWithCodePin(
+            tabSess.judge_code,
+            tabSess.pin,
+            tabSess.arena || selectedArena,
+            tabSess.position || judgePosition
+          );
+        }
+      }
+
       const submittedAt = new Date().toISOString();
       let result;
 
