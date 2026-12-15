@@ -46,36 +46,31 @@ service cloud.firestore {
       );
     }
 
-    // Master Gate for Admin Username/Email + PIN sessions (revocable synchronously)
-    function isActiveStaffAdmin() {
-      return isSignedIn()
-        && exists(/databases/$(database)/documents/staff_sessions/$(request.auth.uid))
-        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.role == 'admin'
-        && exists(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           ))
-        && get(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           )).data.status == 'active'
-        && get(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           )).data.role == 'admin';
+    // Master Gate for Admin/Operator Username/Email + PIN sessions (revocable synchronously; <= 4 doc reads)
+    function isActiveStaffCredDoc(credData, allowedRoles) {
+      return credData.status == 'active' && credData.role in allowedRoles;
     }
 
-    // Master Gate for Operator (or Admin) Username/Email + PIN sessions (revocable synchronously)
-    function isActiveStaffOperator() {
+    function isValidStaffCredForSession(sessionData, allowedRoles) {
+      let credPath = /databases/$(database)/documents/staff_credentials/$(sessionData.cred_key);
+      return sessionData.role in allowedRoles
+        && exists(credPath)
+        && isActiveStaffCredDoc(get(credPath).data, allowedRoles);
+    }
+
+    function isActiveStaffWithRoles(allowedRoles) {
+      let sessionPath = /databases/$(database)/documents/staff_sessions/$(request.auth.uid);
       return isSignedIn()
-        && exists(/databases/$(database)/documents/staff_sessions/$(request.auth.uid))
-        && get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.role in ['admin', 'operator']
-        && exists(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           ))
-        && get(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           )).data.status == 'active'
-        && get(/databases/$(database)/documents/staff_credentials/$(
-             get(/databases/$(database)/documents/staff_sessions/$(request.auth.uid)).data.cred_key
-           )).data.role in ['admin', 'operator'];
+        && exists(sessionPath)
+        && isValidStaffCredForSession(get(sessionPath).data, allowedRoles);
+    }
+
+    function isActiveStaffAdmin() {
+      return isActiveStaffWithRoles(['admin']);
+    }
+
+    function isActiveStaffOperator() {
+      return isActiveStaffWithRoles(['admin', 'operator']);
     }
 
     function isAdmin() {
@@ -83,19 +78,42 @@ service cloud.firestore {
     }
 
     function isAuthorizedStaff() {
-      return isVerifiedUser() || isActiveStaffAdmin() || isActiveStaffOperator();
+      return isVerifiedUser() || isActiveStaffOperator();
     }
 
-    // Master Gate for Judge Code + PIN sessions (supports Anonymous Auth with synchronous revocation)
+    // Master Gate for Judge Code + PIN sessions (supports Anonymous Auth with synchronous revocation; <= 4 doc reads)
+    function isValidJudgeCredForSession(sessionData) {
+      let credPath = /databases/$(database)/documents/judge_credentials/$(sessionData.cred_key);
+      return exists(credPath) && get(credPath).data.status == 'active';
+    }
+
     function isActiveJudge() {
+      let sessionPath = /databases/$(database)/documents/judge_sessions/$(request.auth.uid);
       return isSignedIn()
-        && exists(/databases/$(database)/documents/judge_sessions/$(request.auth.uid))
-        && exists(/databases/$(database)/documents/judge_credentials/$(
-             get(/databases/$(database)/documents/judge_sessions/$(request.auth.uid)).data.cred_key
-           ))
-        && get(/databases/$(database)/documents/judge_credentials/$(
-             get(/databases/$(database)/documents/judge_sessions/$(request.auth.uid)).data.cred_key
-           )).data.status == 'active';
+        && exists(sessionPath)
+        && isValidJudgeCredForSession(get(sessionPath).data);
+    }
+
+    function matchesActiveJudgeCredential(data) {
+      let credPath = /databases/$(database)/documents/judge_credentials/$(data.cred_key);
+      return exists(credPath) && isMatchingJudgeCredData(get(credPath).data, data);
+    }
+
+    function isMatchingJudgeCredData(credData, data) {
+      return credData.status == 'active'
+        && credData.judge_id == data.judge_id
+        && credData.judge_code == data.judge_code;
+    }
+
+    function matchesActiveStaffCredential(data) {
+      let credPath = /databases/$(database)/documents/staff_credentials/$(data.cred_key);
+      return exists(credPath) && isMatchingStaffCredData(get(credPath).data, data);
+    }
+
+    function isMatchingStaffCredData(credData, data) {
+      return credData.status == 'active'
+        && credData.user_id == data.user_id
+        && credData.role == data.role;
     }
 
     function isValidOptionalString(data, field, maxLen) {
@@ -569,10 +587,7 @@ service cloud.firestore {
         && isValidJudgeSession(incoming(), sessionUid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key))
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.status == 'active'
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.judge_id == incoming().judge_id
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.judge_code == incoming().judge_code;
+        && matchesActiveJudgeCredential(incoming());
       allow update: if isSignedIn()
         && isValidId(sessionUid)
         && request.auth.uid == sessionUid
@@ -583,10 +598,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'cred_key', 'judge_id', 'judge_code', 'judge_name', 'arena', 'position', 'updatedAt'
         ])
-        && exists(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key))
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.status == 'active'
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.judge_id == incoming().judge_id
-        && get(/databases/$(database)/documents/judge_credentials/$(incoming().cred_key)).data.judge_code == incoming().judge_code;
+        && matchesActiveJudgeCredential(incoming());
       allow delete: if isValidId(sessionUid) && isSignedIn() && (request.auth.uid == sessionUid || isAdmin());
     }
 
@@ -638,10 +650,7 @@ service cloud.firestore {
         && isValidStaffSession(incoming(), sessionUid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key))
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.status == 'active'
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.user_id == incoming().user_id
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.role == incoming().role;
+        && matchesActiveStaffCredential(incoming());
       allow update: if isSignedIn()
         && isValidId(sessionUid)
         && request.auth.uid == sessionUid
@@ -652,10 +661,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'cred_key', 'user_id', 'identifier', 'name', 'role', 'assigned_arena', 'updatedAt'
         ])
-        && exists(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key))
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.status == 'active'
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.user_id == incoming().user_id
-        && get(/databases/$(database)/documents/staff_credentials/$(incoming().cred_key)).data.role == incoming().role;
+        && matchesActiveStaffCredential(incoming());
       allow delete: if isValidId(sessionUid) && isSignedIn() && (request.auth.uid == sessionUid || isAdmin());
     }
 
@@ -724,33 +730,33 @@ service cloud.firestore {
         && incoming().athlete_id == existing().athlete_id
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Admin override (Google Admin OR active PIN-authenticated Admin session)
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'match_number', 'arena_code', 'athlete', 'category_name', 'category_type',
-            'level', 'participation_type', 'round', 'group_name', 'forms_count',
-            'poomsae_1', 'poomsae_2', 'active_form', 'status', 'is_current',
-            'operator_notes', 'scores', 'final_score', 'form1_final_score',
-            'form2_final_score', 'speed_kick_total_points', 'started_at',
-            'completed_at', 'updated_at', 'updatedAt'
-          ])) ||
-          // Tier 2: Operator match flow action (verified user OR active PIN operator; blocked on terminal state)
-          (isAuthorizedStaff()
-            && existing().status != 'selesai'
-            && existing().status != 'dibatalkan'
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'is_current', 'active_form', 'operator_notes',
-              'started_at', 'completed_at', 'updated_at', 'updatedAt'
-            ])
-          ) ||
-          // Tier 3: Judge scoring action (authorized staff OR active Code+PIN judge session; blocked on terminal state)
+          // Tier 3 (checked first — zero wasted reads for non-score updates): Judge scoring action
           (existing().status != 'selesai'
             && existing().status != 'dibatalkan'
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'scores', 'final_score', 'form1_final_score',
               'form2_final_score', 'speed_kick_total_points', 'updated_at', 'updatedAt'
             ])
-            && (isAuthorizedStaff() || isActiveJudge())
-          )
+            && (isActiveJudge() || isAuthorizedStaff())
+          ) ||
+          // Tier 2 (checked second): Operator match flow action (verified user OR active PIN operator; blocked on terminal state)
+          (existing().status != 'selesai'
+            && existing().status != 'dibatalkan'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'is_current', 'active_form', 'operator_notes',
+              'started_at', 'completed_at', 'updated_at', 'updatedAt'
+            ])
+            && isAuthorizedStaff()
+          ) ||
+          // Tier 1: Admin override (Google Admin OR active PIN-authenticated Admin session)
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'match_number', 'arena_code', 'athlete', 'category_name', 'category_type',
+            'level', 'participation_type', 'round', 'group_name', 'forms_count',
+            'poomsae_1', 'poomsae_2', 'active_form', 'status', 'is_current',
+            'operator_notes', 'scores', 'final_score', 'form1_final_score',
+            'form2_final_score', 'speed_kick_total_points', 'started_at',
+            'completed_at', 'updated_at', 'updatedAt'
+          ]) && isAdmin())
         );
       allow delete: if isValidId(matchId) && isAdmin();
     }
@@ -765,14 +771,14 @@ service cloud.firestore {
         && isValidArenaRoster(incoming(), arenaCode)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || isActiveJudge());
+        && (isActiveJudge() || isAdmin());
       allow update: if arenaCode in ['A', 'B', 'C', 'D']
         && isValidArenaRoster(incoming(), arenaCode)
         && incoming().arena_code == existing().arena_code
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['J1', 'J2', 'J3', 'J4', 'J5', 'updated_at', 'updatedAt'])
-        && (isAdmin() || isActiveJudge());
+        && (isActiveJudge() || isAdmin());
       allow delete: if arenaCode in ['A', 'B', 'C', 'D'] && isAdmin();
     }
   }

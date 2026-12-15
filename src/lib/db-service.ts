@@ -2030,7 +2030,7 @@ class DataService {
       this.persistMatchUpdate(match, {
         status: match.status,
         is_current: match.is_current,
-        completed_at: match.completed_at,
+        completed_at: match.completed_at ?? null,
       });
     }
   }

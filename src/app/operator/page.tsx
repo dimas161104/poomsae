@@ -1394,53 +1394,95 @@ export default function OperatorPage() {
                     Belum ada antrean partai di Lapangan {selectedArena}. Eksekusi bagan di sebelah kiri untuk mengisi antrean.
                   </div>
                 ) : (
-                  filteredQueueMatches.map((m) => (
-                    <div
-                      key={m.id}
-                      onClick={() => handleSelectMatchForJudging(m.id)}
-                      className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                        m.is_current
-                          ? 'bg-emerald-50 border-emerald-400 shadow-xs'
-                          : 'bg-white border-gray-200 hover:bg-gray-50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-[11px] bg-gray-100 px-2 py-0.5 rounded text-gray-700">
-                            #{m.match_number}
-                          </span>
-                          <span className="text-[10px] font-bold uppercase text-gray-500">{m.round}</span>
+                  filteredQueueMatches.map((m) => {
+                    const isMatchSpeed = m.category_type === 'speed_kick';
+                    const skCount = isMatchSpeed
+                      ? judgesPositions.filter((pos) => Boolean(m.scores?.speed_kick_scores?.[pos])).length
+                      : 0;
+                    const f1Count = !isMatchSpeed
+                      ? judgesPositions.filter((pos) => Boolean(m.scores?.form1_scores?.[pos])).length
+                      : 0;
+                    const f2Count =
+                      !isMatchSpeed && m.forms_count === 2
+                        ? judgesPositions.filter((pos) => Boolean(m.scores?.form2_scores?.[pos])).length
+                        : 0;
+                    const activeCount = isMatchSpeed
+                      ? skCount
+                      : m.active_form === 2 && m.forms_count === 2
+                        ? f2Count
+                        : f1Count;
+                    const allJudgesScored = isMatchSpeed
+                      ? skCount >= requiredJudgeCount
+                      : m.forms_count === 2
+                        ? f1Count >= requiredJudgeCount && f2Count >= requiredJudgeCount
+                        : f1Count >= requiredJudgeCount;
+                    const someJudgesScored = isMatchSpeed ? skCount > 0 : f1Count > 0 || f2Count > 0;
+
+                    return (
+                      <div
+                        key={m.id}
+                        onClick={() => handleSelectMatchForJudging(m.id)}
+                        className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                          m.is_current
+                            ? 'bg-emerald-50 border-emerald-400 shadow-xs'
+                            : 'bg-white border-gray-200 hover:bg-gray-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-[11px] bg-gray-100 px-2 py-0.5 rounded text-gray-700">
+                              #{m.match_number}
+                            </span>
+                            <span className="text-[10px] font-bold uppercase text-gray-500">{m.round}</span>
+                          </div>
+                          <Badge
+                            variant={
+                              m.is_current ? 'success' : m.status === 'selesai' ? 'secondary' : 'outline'
+                            }
+                            className="text-[10px]"
+                          >
+                            {m.is_current ? 'DI WASIT' : m.status.toUpperCase()}
+                          </Badge>
                         </div>
-                        <Badge
-                          variant={
-                            m.is_current ? 'success' : m.status === 'selesai' ? 'secondary' : 'outline'
-                          }
-                          className="text-[10px]"
-                        >
-                          {m.is_current ? 'DI WASIT' : m.status.toUpperCase()}
-                        </Badge>
-                      </div>
-                      <h5 className="font-black text-xs text-gray-900">
-                        {m.athlete?.name}
-                        {m.athlete?.athlete2_name && (
-                          <span className="text-rose-600 block text-[11px] font-normal">
-                            &amp; {m.athlete.athlete2_name}
-                          </span>
-                        )}
-                      </h5>
-                      <p className="text-[10px] text-gray-600 font-semibold mt-0.5 truncate">
-                        {m.group_name || m.category_name}
-                      </p>
-                      {m.final_score !== null && m.final_score !== undefined && (
-                        <p className="text-[11px] font-mono font-bold text-[#C8102E] mt-1">
-                          Skor:{' '}
-                          {m.category_type === 'speed_kick'
-                            ? `${m.final_score.toFixed(1)} pts`
-                            : m.final_score.toFixed(3)}
+                        <h5 className="font-black text-xs text-gray-900">
+                          {m.athlete?.name}
+                          {m.athlete?.athlete2_name && (
+                            <span className="text-rose-600 block text-[11px] font-normal">
+                              &amp; {m.athlete.athlete2_name}
+                            </span>
+                          )}
+                        </h5>
+                        <p className="text-[10px] text-gray-600 font-semibold mt-0.5 truncate">
+                          {m.group_name || m.category_name}
                         </p>
-                      )}
-                    </div>
-                  ))
+                        <div className="flex items-center justify-between gap-2 mt-1.5">
+                          <span
+                            className={`text-[10px] font-bold ${
+                              allJudgesScored
+                                ? 'text-emerald-700'
+                                : someJudgesScored
+                                  ? 'text-amber-700'
+                                  : 'text-gray-400'
+                            }`}
+                          >
+                            {isMatchSpeed
+                              ? `Wasit: ${skCount}/${requiredJudgeCount}`
+                              : m.forms_count === 2
+                                ? `F1: ${f1Count}/${requiredJudgeCount} · F2: ${f2Count}/${requiredJudgeCount}`
+                                : `Wasit: ${activeCount}/${requiredJudgeCount}`}
+                          </span>
+                          {m.final_score !== null && m.final_score !== undefined && (
+                            <span className="text-[11px] font-mono font-bold text-[#C8102E]">
+                              Skor:{' '}
+                              {m.category_type === 'speed_kick'
+                                ? `${m.final_score.toFixed(1)} pts`
+                                : m.final_score.toFixed(3)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </CardContent>
             </Card>
