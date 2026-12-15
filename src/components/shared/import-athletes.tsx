@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Dialog,
@@ -12,9 +12,9 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Athlete, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
+import { Athlete, BranchFilter, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
 import { dbService } from '@/lib/db-service';
-import { formatSpeedKickCategoryName, isSpeedKickEntry } from '@/lib/utils';
+import { formatSpeedKickCategoryName, getSportBranch, isSpeedKickEntry } from '@/lib/utils';
 import {
   FileSpreadsheet,
   Upload,
@@ -27,10 +27,29 @@ import {
 interface ImportAthletesModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (count: number) => void;
+  onSuccess: (count: number, skippedCount?: number) => void;
+  existingAthletes?: Athlete[];
 }
 
 type DefaultBranch = 'auto' | 'poomsae' | 'speed_kick';
+
+export type ImportRowStatus = 'new' | 'existing' | 'duplicate_in_file';
+
+export interface ImportPreviewItem {
+  athlete: Athlete;
+  status: ImportRowStatus;
+}
+
+export interface PreparedImportResult {
+  items: ImportPreviewItem[];
+  newAthletes: Athlete[];
+  skippedExistingCount: number;
+  skippedInFileCount: number;
+  poomsaeCount: number;
+  speedKickCount: number;
+  poomsaeNewCount: number;
+  speedKickNewCount: number;
+}
 
 function normalizeKey(raw: string): string {
   return raw
@@ -38,6 +57,99 @@ function normalizeKey(raw: string): string {
     .trim()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '');
+}
+
+function normalizeCompareText(raw?: string | null): string {
+  return (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeAgeGroupForCompare(raw?: string | null): string {
+  return normalizeCompareText(raw)
+    .replace(/\s*\(.*?\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getAthleteDedupeKey(athlete: Athlete): string {
+  const branch = getSportBranch(athlete);
+  const name = normalizeCompareText(athlete.name);
+  const contingent = normalizeCompareText(athlete.contingent || '-');
+  const ageGroup = normalizeAgeGroupForCompare(athlete.age_group);
+  const gender = normalizeCompareText(athlete.gender);
+
+  if (branch === 'speed_kick') {
+    return ['speed_kick', name, contingent, ageGroup, gender].join('|');
+  }
+
+  const participation = athlete.participation_type === 'pair' ? 'pair' : 'individu';
+  const partner = participation === 'pair' ? normalizeCompareText(athlete.athlete2_name) : '';
+  const level = athlete.level || '';
+  const style = normalizeCompareText(athlete.category_name).includes('freestyle')
+    ? 'freestyle'
+    : 'recognized';
+
+  return ['poomsae', name, partner, contingent, ageGroup, gender, participation, level, style].join('|');
+}
+
+export function prepareAthletesForImport(
+  parsedAthletes: Athlete[],
+  existingAthletes: Athlete[],
+  branchFilter: BranchFilter
+): PreparedImportResult {
+  const existingKeys = new Set(existingAthletes.map((a) => getAthleteDedupeKey(a)));
+  const seenInUpload = new Set<string>();
+
+  const branchMatched = parsedAthletes.filter((a) => {
+    const isSk = isSpeedKickEntry(a);
+    if (branchFilter === 'speed_kick') return isSk;
+    if (branchFilter === 'poomsae') return !isSk;
+    return true;
+  });
+
+  const items: ImportPreviewItem[] = [];
+  const newAthletes: Athlete[] = [];
+  let skippedExistingCount = 0;
+  let skippedInFileCount = 0;
+  let poomsaeCount = 0;
+  let speedKickCount = 0;
+  let poomsaeNewCount = 0;
+  let speedKickNewCount = 0;
+
+  branchMatched.forEach((athlete) => {
+    const isSk = isSpeedKickEntry(athlete);
+    if (isSk) speedKickCount += 1;
+    else poomsaeCount += 1;
+
+    const key = getAthleteDedupeKey(athlete);
+    if (existingKeys.has(key)) {
+      skippedExistingCount += 1;
+      items.push({ athlete, status: 'existing' });
+      return;
+    }
+
+    if (seenInUpload.has(key)) {
+      skippedInFileCount += 1;
+      items.push({ athlete, status: 'duplicate_in_file' });
+      return;
+    }
+
+    seenInUpload.add(key);
+    newAthletes.push(athlete);
+    if (isSk) speedKickNewCount += 1;
+    else poomsaeNewCount += 1;
+    items.push({ athlete, status: 'new' });
+  });
+
+  return {
+    items,
+    newAthletes,
+    skippedExistingCount,
+    skippedInFileCount,
+    poomsaeCount,
+    speedKickCount,
+    poomsaeNewCount,
+    speedKickNewCount,
+  };
 }
 
 function pickColumn(row: Record<string, string>, aliases: string[]): string {
@@ -272,14 +384,21 @@ export function parseWorkbookToAthletes(
   return athletes;
 }
 
-export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthletesModalProps) {
+export function ImportAthletesModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  existingAthletes,
+}: ImportAthletesModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [defaultBranch, setDefaultBranch] = useState<DefaultBranch>('auto');
+  const [importBranchFilter, setImportBranchFilter] = useState<BranchFilter>('all');
+  const [hideSkippedInPreview, setHideSkippedInPreview] = useState<boolean>(false);
   const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
   const [fileName, setFileName] = useState<string>('');
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [selectedSheet, setSelectedSheet] = useState<string>('ALL');
-  const [previewAthletes, setPreviewAthletes] = useState<Athlete[]>([]);
+  const [parsedAthletes, setParsedAthletes] = useState<Athlete[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
@@ -288,7 +407,9 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
     setFileName('');
     setSheetNames([]);
     setSelectedSheet('ALL');
-    setPreviewAthletes([]);
+    setParsedAthletes([]);
+    setImportBranchFilter('all');
+    setHideSkippedInPreview(false);
     setErrorMsg('');
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -427,7 +548,7 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
         setFileName(file.name);
         setSheetNames(wb.SheetNames);
         setSelectedSheet('ALL');
-        setPreviewAthletes(parsed);
+        setParsedAthletes(parsed);
       } catch (err: unknown) {
         setErrorMsg(
           'Gagal membaca file Excel: ' + (err instanceof Error ? err.message : String(err))
@@ -461,7 +582,7 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
     setDefaultBranch(nextBranch);
     if (!workbook) return;
     const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch);
-    setPreviewAthletes(parsed);
+    setParsedAthletes(parsed);
     if (parsed.length === 0) {
       setErrorMsg('Sheet yang dipilih tidak memiliki baris peserta yang valid.');
     } else {
@@ -469,16 +590,36 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
     }
   };
 
+  const totalPoomsaeInFile = useMemo(
+    () => parsedAthletes.filter((a) => !isSpeedKickEntry(a)).length,
+    [parsedAthletes]
+  );
+  const totalSpeedKickInFile = useMemo(
+    () => parsedAthletes.filter((a) => isSpeedKickEntry(a)).length,
+    [parsedAthletes]
+  );
+
+  const prepared = useMemo(() => {
+    const currentExisting = existingAthletes ?? dbService.getAthletes();
+    return prepareAthletesForImport(parsedAthletes, currentExisting, importBranchFilter);
+  }, [parsedAthletes, existingAthletes, importBranchFilter]);
+
+  const totalSkipped = prepared.skippedExistingCount + prepared.skippedInFileCount;
+  const visibleItems = useMemo(
+    () =>
+      hideSkippedInPreview
+        ? prepared.items.filter((item) => item.status === 'new')
+        : prepared.items,
+    [prepared.items, hideSkippedInPreview]
+  );
+
   const handleCommitImport = () => {
-    if (previewAthletes.length === 0) return;
-    dbService.bulkAddAthletes(previewAthletes);
-    onSuccess(previewAthletes.length);
+    if (prepared.newAthletes.length === 0) return;
+    dbService.bulkAddAthletes(prepared.newAthletes);
+    onSuccess(prepared.newAthletes.length, totalSkipped);
     resetModalState();
     onClose();
   };
-
-  const poomsaeCount = previewAthletes.filter((a) => !isSpeedKickEntry(a)).length;
-  const speedKickCount = previewAthletes.filter((a) => isSpeedKickEntry(a)).length;
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
@@ -494,7 +635,7 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
                   Import Data Peserta dari Excel (.xlsx / .xls)
                 </DialogTitle>
                 <DialogDescription className="text-xs text-gray-500">
-                  Mendukung file Excel 1 sheet maupun multi-sheet untuk cabang Poomsae & Speed Kicking.
+                  Mendukung impor Poomsae, Speed Kicking, atau keduanya sekaligus — data yang sudah ada di sistem otomatis dilewati.
                 </DialogDescription>
               </div>
             </div>
@@ -512,32 +653,77 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
           </div>
         </DialogHeader>
 
-        {/* Default Branch Detection Selector */}
-        <div className="flex flex-wrap items-center justify-between gap-3 py-3 border-b border-gray-100">
-          <span className="text-xs font-bold text-gray-700">Deteksi Cabang Lomba:</span>
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { id: 'auto', label: 'Otomatis (dari Kolom Cabang / Nama Sheet)' },
-                { id: 'poomsae', label: 'Default: Poomsae' },
-                { id: 'speed_kick', label: 'Default: Speed Kicking' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => handleReparse(selectedSheet, opt.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  defaultBranch === opt.id
-                    ? opt.id === 'speed_kick'
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'bg-[#C8102E] text-white shadow-xs'
-                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+        {/* Branch Import Filter + Default Detection Selector */}
+        <div className="space-y-2 py-3 border-b border-gray-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-gray-700">Cabang yang Diimpor:</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  {
+                    id: 'all',
+                    label: workbook
+                      ? `Semua (${parsedAthletes.length})`
+                      : 'Semua (Poomsae & Speed Kicking)',
+                  },
+                  {
+                    id: 'poomsae',
+                    label: workbook ? `Poomsae Saja (${totalPoomsaeInFile})` : 'Poomsae Saja',
+                  },
+                  {
+                    id: 'speed_kick',
+                    label: workbook
+                      ? `Speed Kicking Saja (${totalSpeedKickInFile})`
+                      : 'Speed Kicking Saja',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setImportBranchFilter(opt.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    importBranchFilter === opt.id
+                      ? opt.id === 'speed_kick'
+                        ? 'bg-amber-600 text-white shadow-xs'
+                        : opt.id === 'poomsae'
+                          ? 'bg-[#C8102E] text-white shadow-xs'
+                          : 'bg-gray-900 text-white shadow-xs'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-gray-500">Deteksi Cabang Lomba (jika kolom Cabang kosong):</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'Otomatis (Kolom / Nama Sheet)' },
+                  { id: 'poomsae', label: 'Default: Poomsae' },
+                  { id: 'speed_kick', label: 'Default: Speed Kicking' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleReparse(selectedSheet, opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    defaultBranch === opt.id
+                      ? opt.id === 'speed_kick'
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-red-50 text-[#C8102E] border border-red-200'
+                      : 'bg-gray-50 text-gray-600 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -592,7 +778,7 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-[11px] text-amber-900 space-y-1.5">
               <p className="font-black text-xs">Panduan Format Data Source Excel (.xlsx / .xls):</p>
               <p>
-                • <strong>Multi-Sheet Otomatis:</strong> Gunakan 2 sheet (misal <code>Poomsae</code> &amp; <code>Speed_Kicking</code>) atau 1 sheet dengan kolom <code>Cabang</code> (isi <code>Poomsae</code> atau <code>Speed Kicking</code>).
+                • <strong>Filter Cabang &amp; Anti-Duplikat Otomatis:</strong> Anda dapat memilih impor <strong>Semua</strong>, <strong>Poomsae Saja</strong>, atau <strong>Speed Kicking Saja</strong>. Peserta yang sudah terdaftar di cabang yang sama akan otomatis dilewati (atlet dengan nama sama di dua cabang berbeda tetap masuk sebagai 2 entri terpisah).
               </p>
               <p>
                 • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
@@ -612,18 +798,40 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span className="font-black text-emerald-950">{fileName}</span>
-                <Badge variant="outline" className="bg-white text-[10px] font-bold">
-                  Total: {previewAthletes.length} Peserta
+                <Badge variant="outline" className="bg-emerald-600 border-emerald-700 text-white text-[10px] font-bold">
+                  Siap Masuk: {prepared.newAthletes.length} Baru
                 </Badge>
-                <Badge variant="outline" className="bg-red-50 border-red-200 text-[#C8102E] text-[10px] font-bold">
-                  Poomsae: {poomsaeCount}
-                </Badge>
-                <Badge variant="outline" className="bg-amber-50 border-amber-300 text-amber-800 text-[10px] font-bold">
-                  Speed Kicking: {speedKickCount}
-                </Badge>
+                {totalSkipped > 0 && (
+                  <Badge variant="outline" className="bg-gray-100 border-gray-300 text-gray-700 text-[10px] font-bold">
+                    Dilewati (Sudah Ada): {totalSkipped}
+                  </Badge>
+                )}
+                {importBranchFilter !== 'speed_kick' && (
+                  <Badge variant="outline" className="bg-red-50 border-red-200 text-[#C8102E] text-[10px] font-bold">
+                    Poomsae: {prepared.poomsaeNewCount}/{prepared.poomsaeCount}
+                  </Badge>
+                )}
+                {importBranchFilter !== 'poomsae' && (
+                  <Badge variant="outline" className="bg-amber-50 border-amber-300 text-amber-800 text-[10px] font-bold">
+                    Speed Kicking: {prepared.speedKickNewCount}/{prepared.speedKickCount}
+                  </Badge>
+                )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {totalSkipped > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setHideSkippedInPreview((prev) => !prev)}
+                    className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                      hideSkippedInPreview
+                        ? 'bg-emerald-600 border-emerald-700 text-white'
+                        : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {hideSkippedInPreview ? 'Tampilkan Semua Baris' : `Sembunyikan Dilewati (${totalSkipped})`}
+                  </button>
+                )}
                 {sheetNames.length > 1 && (
                   <select
                     value={selectedSheet}
@@ -650,67 +858,115 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
               </div>
             </div>
 
+            {prepared.items.length > 0 && prepared.newAthletes.length === 0 && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>
+                  Seluruh {prepared.items.length} peserta pada filter cabang ini sudah terdaftar di sistem, sehingga tidak ada data baru yang perlu dimasukkan ulang.
+                </span>
+              </div>
+            )}
+
             {/* Preview Table */}
             <div className="border border-gray-200 rounded-xl overflow-hidden max-h-72 overflow-y-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-100 text-gray-700 font-bold text-[10px] uppercase sticky top-0">
                   <tr>
                     <th className="py-2 px-3">#</th>
+                    <th className="py-2 px-3">Status Import</th>
                     <th className="py-2 px-3">Nama Peserta</th>
                     <th className="py-2 px-3">Cabang & Kelas</th>
-                    <th className="py-2 px-3">Tingkatan</th>
+                    {importBranchFilter !== 'speed_kick' && <th className="py-2 px-3">Tingkatan</th>}
                     <th className="py-2 px-3">Kontingen & Provinsi</th>
                     <th className="py-2 px-3">YouTube URL</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {previewAthletes.map((a, idx) => (
-                    <tr key={a.id} className="hover:bg-gray-50">
-                      <td className="py-2 px-3 font-semibold text-gray-500">{idx + 1}</td>
-                      <td className="py-2 px-3">
-                        <div className="font-bold text-gray-900">{a.name}</div>
-                        {a.athlete2_name && (
-                          <span className="text-rose-600 block text-[11px] font-semibold">
-                            &amp; {a.athlete2_name} (Pair)
-                          </span>
-                        )}
-                        <span className="text-[10px] text-gray-500">
-                          {[a.age_group, a.gender, a.dan_level].filter(Boolean).join(' • ')}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3">
-                        <Badge
-                          variant="outline"
-                          className={`text-[10px] uppercase font-black ${
-                            a.category_type === 'speed_kick'
-                              ? 'border-amber-300 bg-amber-50 text-amber-800'
-                              : 'border-red-200 bg-red-50 text-[#C8102E]'
-                          }`}
-                        >
-                          {a.category_type === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'}
-                        </Badge>
-                        <div className="text-[10px] text-gray-500 mt-0.5">{a.category_name}</div>
-                      </td>
-                      <td className="py-2 px-3">
-                        {isSpeedKickEntry(a) || !a.level ? (
-                          <span className="text-gray-400">—</span>
-                        ) : (
-                          <Badge variant="secondary" className="text-[10px] uppercase">
-                            {a.level}
-                          </Badge>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-gray-600">
-                        {a.contingent} ({a.province})
-                      </td>
-                      <td className="py-2 px-3 text-gray-500 font-mono text-[10px] max-w-[180px]">
-                        <div className="truncate">{a.youtube_url || '-'}</div>
-                        {a.youtube_url_2 && (
-                          <div className="truncate text-[#C8102E]">F2: {a.youtube_url_2}</div>
-                        )}
+                  {visibleItems.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={importBranchFilter !== 'speed_kick' ? 7 : 6}
+                        className="py-6 text-center text-xs text-gray-500"
+                      >
+                        Tidak ada baris peserta yang sesuai dengan filter cabang yang dipilih.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    visibleItems.map(({ athlete: a, status }, idx) => {
+                      const isSkipped = status !== 'new';
+                      return (
+                        <tr
+                          key={a.id}
+                          className={isSkipped ? 'bg-gray-50/80 text-gray-400' : 'hover:bg-gray-50'}
+                        >
+                          <td className="py-2 px-3 font-semibold text-gray-500">{idx + 1}</td>
+                          <td className="py-2 px-3">
+                            {status === 'new' ? (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] font-bold bg-emerald-50 border-emerald-200 text-emerald-700"
+                              >
+                                Baru
+                              </Badge>
+                            ) : (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] font-bold bg-gray-100 border-gray-300 text-gray-600"
+                              >
+                                {status === 'existing' ? 'Sudah Ada' : 'Duplikat File'}
+                              </Badge>
+                            )}
+                          </td>
+                          <td className="py-2 px-3">
+                            <div className={`font-bold ${isSkipped ? 'text-gray-500 line-through' : 'text-gray-900'}`}>
+                              {a.name}
+                            </div>
+                            {a.athlete2_name && (
+                              <span className="text-rose-600 block text-[11px] font-semibold">
+                                &amp; {a.athlete2_name} (Pair)
+                              </span>
+                            )}
+                            <span className="text-[10px] text-gray-500">
+                              {[a.age_group, a.gender, a.dan_level].filter(Boolean).join(' • ')}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3">
+                            <Badge
+                              variant="outline"
+                              className={`text-[10px] uppercase font-black ${
+                                a.category_type === 'speed_kick'
+                                  ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                  : 'border-red-200 bg-red-50 text-[#C8102E]'
+                              }`}
+                            >
+                              {a.category_type === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'}
+                            </Badge>
+                            <div className="text-[10px] text-gray-500 mt-0.5">{a.category_name}</div>
+                          </td>
+                          {importBranchFilter !== 'speed_kick' && (
+                            <td className="py-2 px-3">
+                              {isSpeedKickEntry(a) || !a.level ? (
+                                <span className="text-gray-400">—</span>
+                              ) : (
+                                <Badge variant="secondary" className="text-[10px] uppercase">
+                                  {a.level}
+                                </Badge>
+                              )}
+                            </td>
+                          )}
+                          <td className="py-2 px-3 text-gray-600">
+                            {a.contingent} ({a.province})
+                          </td>
+                          <td className="py-2 px-3 text-gray-500 font-mono text-[10px] max-w-[180px]">
+                            <div className="truncate">{a.youtube_url || '-'}</div>
+                            {a.youtube_url_2 && (
+                              <div className="truncate text-[#C8102E]">F2: {a.youtube_url_2}</div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -727,11 +983,13 @@ export function ImportAthletesModal({ isOpen, onClose, onSuccess }: ImportAthlet
               type="button"
               variant="default"
               size="sm"
-              disabled={previewAthletes.length === 0}
+              disabled={prepared.newAthletes.length === 0}
               onClick={handleCommitImport}
               className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
             >
-              Simpan {previewAthletes.length} Peserta ke Database & Firebase
+              {prepared.newAthletes.length > 0
+                ? `Simpan ${prepared.newAthletes.length} Peserta Baru${totalSkipped > 0 ? ` (${totalSkipped} Dilewati)` : ''}`
+                : 'Tidak Ada Peserta Baru'}
             </Button>
           )}
         </DialogFooter>

@@ -234,6 +234,15 @@ function AdminContent() {
         participation_type: 'individu',
         athlete2_name: '',
         gender: prev.gender === 'Campuran' ? 'Putra' : prev.gender,
+        age_group: prev.age_group === 'Pra-Cadet' ? 'Pra-Cadet A' : prev.age_group,
+      }));
+    } else if (nextBranch === 'poomsae') {
+      setNewAthlete((prev) => ({
+        ...prev,
+        age_group:
+          prev.age_group === 'Pra-Cadet A' || prev.age_group === 'Pra-Cadet B'
+            ? 'Pra-Cadet'
+            : prev.age_group,
       }));
     }
   };
@@ -1429,7 +1438,14 @@ function AdminContent() {
                       onChange={e => setNewAthlete({ ...newAthlete, age_group: e.target.value })}
                       className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                     >
-                      <option value="Pra-Cadet">Pra-Cadet</option>
+                      {activeFormBranch === 'speed_kick' ? (
+                        <>
+                          <option value="Pra-Cadet A">Pra-Cadet A</option>
+                          <option value="Pra-Cadet B">Pra-Cadet B</option>
+                        </>
+                      ) : (
+                        <option value="Pra-Cadet">Pra-Cadet</option>
+                      )}
                       <option value="Cadet">Cadet</option>
                       <option value="Junior">Junior</option>
                       <option value="Senior">Senior</option>
@@ -1987,11 +2003,22 @@ function AdminContent() {
                           onChange={(e) => setEditingAthlete({ ...editingAthlete, age_group: e.target.value })}
                           className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                         >
-                          <option value="Pra-Cadet">Pra-Cadet</option>
-                          <option value="Cadet">Cadet</option>
-                          <option value="Junior">Junior</option>
-                          <option value="Senior">Senior</option>
-                          <option value="Master">Master</option>
+                          {(() => {
+                            const baseAgeOptions =
+                              editingAthleteBranch === 'speed_kick'
+                                ? ['Pra-Cadet A', 'Pra-Cadet B', 'Cadet', 'Junior', 'Senior', 'Master']
+                                : ['Pra-Cadet', 'Cadet', 'Junior', 'Senior', 'Master'];
+                            const currentAge = (editingAthlete.age_group || '').trim();
+                            const options =
+                              currentAge && !baseAgeOptions.includes(currentAge)
+                                ? [currentAge, ...baseAgeOptions]
+                                : baseAgeOptions;
+                            return options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ));
+                          })()}
                         </select>
                       </div>
 
@@ -3735,10 +3762,17 @@ function AdminContent() {
       />
 
       {/* Import Athletes Modal */}
-      <ImportAthletesModal 
-        isOpen={isImportOpen} 
-        onClose={() => setIsImportOpen(false)} 
-        onSuccess={(count) => setAlertMessage(`Berhasil mengimpor ${count} atlet ke database!`)} 
+      <ImportAthletesModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        existingAthletes={athletes}
+        onSuccess={(count, skippedCount) =>
+          setAlertMessage(
+            skippedCount && skippedCount > 0
+              ? `Berhasil mengimpor ${count} atlet baru ke database (${skippedCount} data sudah ada/duplikat otomatis dilewati).`
+              : `Berhasil mengimpor ${count} atlet baru ke database!`
+          )
+        }
       />
     </AdminLayout>
   );
