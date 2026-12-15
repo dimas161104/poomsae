@@ -853,23 +853,36 @@ function AdminContent() {
   const poomsaeAthleteCount = athletes.filter((a) => !isSpeedKickEntry(a)).length;
   const speedKickAthleteCount = athletes.filter((a) => isSpeedKickEntry(a)).length;
 
-  const filteredAthletes = athletes.filter((a) => {
-    const isSpeedKick = isSpeedKickEntry(a);
-    if (athleteBranchFilter === 'poomsae' && isSpeedKick) return false;
-    if (athleteBranchFilter === 'speed_kick' && !isSpeedKick) return false;
-    const q = searchAthlete.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      a.name.toLowerCase().includes(q) ||
-      (a.contingent && a.contingent.toLowerCase().includes(q)) ||
-      (a.province && a.province.toLowerCase().includes(q)) ||
-      (a.age_group && a.age_group.toLowerCase().includes(q)) ||
-      (a.gender && a.gender.toLowerCase().includes(q)) ||
-      (a.dan_level && a.dan_level.toLowerCase().includes(q)) ||
-      (a.category_name && a.category_name.toLowerCase().includes(q)) ||
-      (a.athlete2_name && a.athlete2_name.toLowerCase().includes(q))
-    );
-  });
+  const filteredAthletes = athletes
+    .filter((a) => {
+      const isSpeedKick = isSpeedKickEntry(a);
+      if (athleteBranchFilter === 'poomsae' && isSpeedKick) return false;
+      if (athleteBranchFilter === 'speed_kick' && !isSpeedKick) return false;
+      const q = searchAthlete.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        (a.contingent && a.contingent.toLowerCase().includes(q)) ||
+        (a.province && a.province.toLowerCase().includes(q)) ||
+        (a.age_group && a.age_group.toLowerCase().includes(q)) ||
+        (a.gender && a.gender.toLowerCase().includes(q)) ||
+        (a.dan_level && a.dan_level.toLowerCase().includes(q)) ||
+        (a.category_name && a.category_name.toLowerCase().includes(q)) ||
+        (a.athlete2_name && a.athlete2_name.toLowerCase().includes(q))
+      );
+    })
+    .sort((a, b) => {
+      const nameCompare = (a.name || '').trim().localeCompare((b.name || '').trim(), 'id', {
+        sensitivity: 'base',
+      });
+      if (nameCompare !== 0) return nameCompare;
+      const branchA = isSpeedKickEntry(a) ? 1 : 0;
+      const branchB = isSpeedKickEntry(b) ? 1 : 0;
+      if (branchA !== branchB) return branchA - branchB;
+      return (a.contingent || '').trim().localeCompare((b.contingent || '').trim(), 'id', {
+        sensitivity: 'base',
+      });
+    });
 
   const filteredJudges = judges.filter(j =>
     j.name.toLowerCase().includes(searchJudge.toLowerCase()) ||
