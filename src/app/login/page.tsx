@@ -36,9 +36,7 @@ function LoginContent() {
     staffRole,
     judgeSession,
     staffSession,
-    authLoading,
     authError,
-    signInWithGoogle,
     signInJudgeWithCodePin,
     signInStaffWithCredentials,
     signOutFirebase,
@@ -254,7 +252,7 @@ function LoginContent() {
                   </p>
                 </div>
               </div>
-            ) : (
+            ) : (firebaseUser && firebaseUser.emailVerified) || staffSession ? (
               <div className="mb-5 p-3.5 rounded-2xl border border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-3">
                 {firebaseUser && firebaseUser.emailVerified ? (
                   <>
@@ -326,26 +324,9 @@ function LoginContent() {
                       </button>
                     </div>
                   </>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    loading={authLoading}
-                    onClick={async () => {
-                      setError(null);
-                      const signedIn = await signInWithGoogle();
-                      if (signedIn?.email) {
-                        setAdminIdentifier(signedIn.email);
-                      }
-                    }}
-                    className="w-full text-xs font-bold bg-white border-gray-300 text-gray-800 hover:bg-gray-100 hover:text-gray-900"
-                  >
-                    Masuk dengan Google
-                  </Button>
-                )}
+                ) : null}
               </div>
-            )}
+            ) : null}
 
             {authError && (
               <div className="mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl font-semibold">
@@ -488,7 +469,7 @@ function LoginContent() {
                   >
                     {activeArenas.map((ar) => (
                       <option key={ar} value={ar}>
-                        Lapangan {ar}{ar === 'A' ? ' (Tatami Utama)' : ''}
+                        Lapangan {ar}
                       </option>
                     ))}
                   </select>
