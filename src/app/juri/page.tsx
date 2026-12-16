@@ -29,6 +29,7 @@ import { formatScore, formatScore2, getYouTubeEmbedUrl, getActiveArenaCodes, typ
 import { dbService } from '@/lib/db-service';
 import { clearAllSessions, getRoleSession, setRoleSession } from '@/lib/session';
 import { Match, TournamentSettings } from '@/types/database';
+import { getRequiredFormsCount } from '@/lib/bracket-logic';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 function PresentationSlider({
@@ -291,11 +292,13 @@ export default function JudgeStationPage() {
           setMode('poomsae');
         }
 
-        // Auto-sync Form 1 / Form 2 when Operator changes active_form
-        if (prevActiveFormRef.current !== current.active_form && (current.active_form === 1 || current.active_form === 2)) {
-          prevActiveFormRef.current = current.active_form;
-          setActiveFormTab(current.active_form);
-          if (current.active_form === 2) {
+        // Strictly sync Video 1 / Video 2 from Operator (active_form)
+        const operatorForm: 1 | 2 = current.active_form === 2 ? 2 : 1;
+        if (prevActiveFormRef.current !== operatorForm) {
+          prevActiveFormRef.current = operatorForm;
+          setActiveFormTab(operatorForm);
+          setConfirmOpen(false);
+          if (operatorForm === 2) {
             setHasEvaluatedForm2(true);
           }
         }
@@ -313,8 +316,9 @@ export default function JudgeStationPage() {
         const matchContextKey = `${current.id}::${judgePosition}`;
         if (prevMatchContextRef.current !== matchContextKey) {
           prevMatchContextRef.current = matchContextKey;
-          prevActiveFormRef.current = current.active_form || 1;
-          setActiveFormTab(current.active_form === 2 ? 2 : 1);
+          prevActiveFormRef.current = operatorForm;
+          setActiveFormTab(operatorForm);
+          setConfirmOpen(false);
           setSubmitNotice(null);
 
           if (existingForm1) {
@@ -478,14 +482,15 @@ export default function JudgeStationPage() {
     Math.min(10.00, Math.round((accuracy2 + pres2 - gamjeom2Penalty + Number.EPSILON) * 1000) / 1000)
   );
   
-  const formsCount = activeMatch?.forms_count || settings.forms_count || 2;
+  const activeAthlete = activeMatch
+    ? athletesList.find((a) => a.id === activeMatch.athlete_id) || activeMatch.athlete
+    : undefined;
+  const formsCount: 1 | 2 =
+    mode === 'speed_kick' ? 1 : getRequiredFormsCount(activeMatch, activeAthlete);
   const finalScoreResult =
     formsCount === 1
       ? form1Score
       : Math.round(((form1Score + form2Score) / 2 + Number.EPSILON) * 1000) / 1000;
-  const activeAthlete = activeMatch
-    ? athletesList.find((a) => a.id === activeMatch.athlete_id) || activeMatch.athlete
-    : undefined;
 
   // Speed Kick calculation from settings
   const bodyPoint = settings.speed_kick_body_point || 1.0;
@@ -839,13 +844,13 @@ export default function JudgeStationPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {/* Info when sending Form 1 first on a 2-form match */}
+          {/* Info when sending Video 1 first on a 2-video Prestasi match */}
           {mode === 'poomsae' && formsCount === 2 && activeFormTab === 1 && !isForm2Submitted && (
             <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
               <div className="text-xs text-amber-800">
-                <p className="font-bold">Mengirim Nilai Form 1</p>
-                <p>Hanya nilai Form 1 yang akan disimpan sekarang. Nilai Form 2 tetap terbuka dan dapat Anda kirim setelah atlet menampilkan gerakan kedua.</p>
+                <p className="font-bold">Mengirim Nilai Video 1</p>
+                <p>Hanya nilai Video 1 yang akan disimpan sekarang. Penilaian Video 2 akan terbuka otomatis saat Operator mengalihkan layar ke Video 2.</p>
               </div>
             </div>
           )}
@@ -854,7 +859,9 @@ export default function JudgeStationPage() {
             <span className="text-[10px] text-gray-500 font-bold uppercase">
               {mode === 'speed_kick'
                 ? 'Total Poin Yang Akan Dikirim'
-                : `Nilai Form ${activeFormTab} Yang Akan Dikirim`}
+                : formsCount === 2
+                  ? `Nilai Video ${activeFormTab} Yang Akan Dikirim`
+                  : 'Nilai Yang Akan Dikirim'}
             </span>
             <div className="text-3xl md:text-4xl font-black font-mono tabular-nums text-[#C8102E] my-1">
               {mode === 'speed_kick'
@@ -863,9 +870,9 @@ export default function JudgeStationPage() {
             </div>
             {mode === 'poomsae' && formsCount === 2 && activeFormTab === 2 && isForm1Submitted && (
               <div className="text-xs text-gray-500 mt-1 space-y-0.5 font-mono tabular-nums">
-                <p>Form 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span> (Tersimpan)</p>
-                <p>Form 2: <span className="font-bold text-gray-700">{formatScore(form2Score)}</span></p>
-                <p>Rata-rata 2 Form: <span className="font-bold text-[#C8102E]">{formatScore(finalScoreResult)}</span></p>
+                <p>Video 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span> (Tersimpan)</p>
+                <p>Video 2: <span className="font-bold text-gray-700">{formatScore(form2Score)}</span></p>
+                <p>Rata-rata 2 Video: <span className="font-bold text-[#C8102E]">{formatScore(finalScoreResult)}</span></p>
               </div>
             )}
             <p className="text-xs font-bold text-gray-800 mt-1">
@@ -1057,34 +1064,33 @@ export default function JudgeStationPage() {
               </span>
             </div>
 
-            {/* Form 1 / Form 2 Selector (when 2 forms) */}
+            {/* Operator-Controlled Video 1 / Video 2 Status (when 2 videos/forms) */}
             {formsCount === 2 && mode === 'poomsae' && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveFormTab(1)}
-                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border transition-all cursor-pointer ${
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border inline-flex items-center gap-1 ${
                     activeFormTab === 1
-                      ? 'bg-[#C8102E] text-white border-[#C8102E]'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-[#C8102E] text-white border-[#C8102E] shadow-xs'
+                      : 'bg-slate-50 text-slate-500 border-slate-200'
                   }`}
+                  title="Video yang tampil ditentukan oleh Operator"
                 >
-                  Form 1 ({activeMatch.poomsae_1}){isForm1Submitted ? ' ✓' : ''}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveFormTab(2);
-                    setHasEvaluatedForm2(true);
-                  }}
-                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border transition-all cursor-pointer ${
+                  <span>Video 1 ({activeMatch.poomsae_1 || 'Form 1'})</span>
+                  {activeFormTab === 1 && <span className="text-[9px] uppercase opacity-90">• Aktif</span>}
+                  {isForm1Submitted && <span>✓</span>}
+                </div>
+                <div
+                  className={`h-7 px-2.5 rounded-md text-[11px] font-bold border inline-flex items-center gap-1 ${
                     activeFormTab === 2
-                      ? 'bg-[#C8102E] text-white border-[#C8102E]'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      ? 'bg-[#C8102E] text-white border-[#C8102E] shadow-xs'
+                      : 'bg-slate-50 text-slate-500 border-slate-200'
                   }`}
+                  title="Video yang tampil ditentukan oleh Operator"
                 >
-                  Form 2 ({activeMatch.poomsae_2 || 'Jang 2'}){isForm2Submitted ? ' ✓' : ''}
-                </button>
+                  <span>Video 2 ({activeMatch.poomsae_2 || 'Form 2'})</span>
+                  {activeFormTab === 2 && <span className="text-[9px] uppercase opacity-90">• Aktif</span>}
+                  {isForm2Submitted && <span>✓</span>}
+                </div>
               </div>
             )}
           </div>
@@ -1104,17 +1110,25 @@ export default function JudgeStationPage() {
       <section className="flex-1 min-h-[58vh] sm:min-h-[62vh] lg:min-h-0 px-2 lg:px-3 pt-1.5 pb-1.5 flex flex-col">
         {(() => {
           const activeVideoUrl =
-            mode === 'poomsae' && activeFormTab === 2
-              ? activeAthlete?.youtube_url_2 || activeAthlete?.youtube_url || null
+            mode === 'poomsae' && formsCount === 2 && activeFormTab === 2
+              ? activeAthlete?.youtube_url_2 || null
               : activeAthlete?.youtube_url || null;
           return (
             <div className="relative flex-1 w-full min-h-[58vh] sm:min-h-[62vh] lg:min-h-0 bg-black rounded-xl overflow-hidden border border-slate-800">
+              {activeMatch && formsCount === 2 && mode === 'poomsae' && (
+                <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-md bg-black/75 border border-white/20 text-white text-[11px] font-black tracking-wide uppercase backdrop-blur-xs">
+                  Video {activeFormTab} ·{' '}
+                  {activeFormTab === 2
+                    ? activeMatch.poomsae_2 || 'Form 2'
+                    : activeMatch.poomsae_1 || 'Form 1'}
+                </div>
+              )}
               {activeMatch && activeVideoUrl ? (
                 <iframe
                   key={`${activeMatch.id}-f${activeFormTab}-${activeVideoUrl}`}
                   className="absolute inset-0 w-full h-full border-0"
                   src={getYouTubeEmbedUrl(activeVideoUrl) || ''}
-                  title={`Video Atlet ${activeAthlete?.name || ''} (Form ${activeFormTab})`}
+                  title={`Video Atlet ${activeAthlete?.name || ''} (Video ${activeFormTab})`}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
                 />
@@ -1123,7 +1137,7 @@ export default function JudgeStationPage() {
                   <Video className="w-10 h-10 mb-2 opacity-40" />
                   <p className="text-sm font-semibold text-slate-300">
                     {activeMatch
-                      ? `Tautan YouTube${mode === 'poomsae' && formsCount === 2 ? ` Form ${activeFormTab}` : ''} belum tersedia untuk atlet ini`
+                      ? `Tautan YouTube${mode === 'poomsae' && formsCount === 2 ? ` Video ${activeFormTab}` : ''} belum tersedia untuk atlet ini`
                       : `Menunggu operator memilih atlet di Lapangan ${selectedArena}...`}
                   </p>
                 </div>

@@ -39,6 +39,8 @@ import {
   groupSpeedKickAthletes,
   evaluateSpeedKickPoolStandings,
   getMatchJudgeScoreBreakdown,
+  getRequiredFormsCount,
+  isPrestasiTwoVideoTarget,
   type PrestasiBracketClass,
   type PemulaBracketClass,
   type PemulaPoolGroup,
@@ -814,6 +816,7 @@ function AdminContent() {
     const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
       currentNum++;
       const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderNum} • ` : '';
+      const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'prestasi', category_type: 'prestasi' });
       return {
         id: `match-prestasi-${Date.now()}-${idx}-${ath.id}`,
         match_number: currentNum,
@@ -826,9 +829,9 @@ function AdminContent() {
         participation_type: ath.participation_type || cls.participationType,
         round: cls.initialRound,
         group_name: cls.className.slice(0, 120),
-        forms_count: isFreestyle ? 1 : settings.forms_count,
-        poomsae_1: isFreestyle ? 'Freestyle Poomsae' : 'Koryo',
-        poomsae_2: isFreestyle || settings.forms_count === 1 ? undefined : 'Taegeuk 8 Jang',
+        forms_count: formsCount,
+        poomsae_1: isFreestyle ? 'Freestyle Video 1' : 'Koryo',
+        poomsae_2: formsCount === 2 ? (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang') : undefined,
         active_form: 1,
         status: 'menunggu',
         is_current: false,
@@ -877,6 +880,7 @@ function AdminContent() {
         if (existingIds.has(ath.id)) return;
         currentNum++;
         const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderIdx + 1} • ` : '';
+        const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'prestasi', category_type: 'prestasi' });
         newMatches.push({
           id: `match-prestasi-${Date.now()}-${newMatches.length}-${ath.id}`,
           match_number: currentNum,
@@ -889,9 +893,9 @@ function AdminContent() {
           participation_type: ath.participation_type || cls.participationType,
           round: cls.initialRound,
           group_name: classLabel,
-          forms_count: isFreestyle ? 1 : settings.forms_count,
-          poomsae_1: isFreestyle ? 'Freestyle Poomsae' : 'Koryo',
-          poomsae_2: isFreestyle || settings.forms_count === 1 ? undefined : 'Taegeuk 8 Jang',
+          forms_count: formsCount,
+          poomsae_1: isFreestyle ? 'Freestyle Video 1' : 'Koryo',
+          poomsae_2: formsCount === 2 ? (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang') : undefined,
           active_form: 1,
           status: 'menunggu',
           is_current: false,
@@ -1050,9 +1054,12 @@ function AdminContent() {
         participation_type: ath.participation_type || cls.participationType,
         round: 'final',
         group_name: pool.groupName.slice(0, 120),
-        forms_count: settings.forms_count,
+        forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
         poomsae_1: 'Taegeuk 1 Jang',
-        poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
+        poomsae_2:
+          getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
+            ? 'Taegeuk 2 Jang'
+            : undefined,
         active_form: 1,
         status: 'menunggu',
         is_current: false,
@@ -1102,9 +1109,12 @@ function AdminContent() {
           participation_type: ath.participation_type || cls.participationType,
           round: 'final',
           group_name: pool.groupName.slice(0, 120),
-          forms_count: settings.forms_count,
+          forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
           poomsae_1: 'Taegeuk 1 Jang',
-          poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
+          poomsae_2:
+            getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
+              ? 'Taegeuk 2 Jang'
+              : undefined,
           active_form: 1,
           status: 'menunggu',
           is_current: false,
@@ -1170,9 +1180,12 @@ function AdminContent() {
             participation_type: ath.participation_type || cls.participationType,
             round: 'final',
             group_name: pool.groupName.slice(0, 120),
-            forms_count: settings.forms_count,
+            forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
             poomsae_1: 'Taegeuk 1 Jang',
-            poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
+            poomsae_2:
+              getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
+                ? 'Taegeuk 2 Jang'
+                : undefined,
             active_form: 1,
             status: 'menunggu',
             is_current: false,
@@ -1956,22 +1969,20 @@ function AdminContent() {
                       const liveAth =
                         athletes.find((a) => a.id === currentArenaMatch.athlete_id) ||
                         currentArenaMatch.athlete;
-                      const isForm2Active =
-                        currentArenaMatch.category_type !== 'speed_kick' &&
-                        currentArenaMatch.active_form === 2;
+                      const isTwoVideos = isPrestasiTwoVideoTarget(currentArenaMatch, liveAth);
+                      const isForm2Active = isTwoVideos && currentArenaMatch.active_form === 2;
                       const previewUrl = isForm2Active
-                        ? liveAth?.youtube_url_2 || liveAth?.youtube_url || null
+                        ? liveAth?.youtube_url_2 || null
                         : liveAth?.youtube_url || null;
                       return (
                         <div>
                           <span className="text-xs font-bold text-gray-700 flex items-center gap-1.5 mb-1.5">
                             <Video className="w-3.5 h-3.5 text-red-600" /> Video Rekaman YouTube
-                            {currentArenaMatch.category_type !== 'speed_kick' &&
-                              currentArenaMatch.forms_count === 2 && (
-                                <Badge variant="outline" className="text-[10px] ml-1">
-                                  Form {currentArenaMatch.active_form === 2 ? 2 : 1}
-                                </Badge>
-                              )}
+                            {isTwoVideos && (
+                              <Badge variant="outline" className="text-[10px] ml-1">
+                                Video {isForm2Active ? 2 : 1}
+                              </Badge>
+                            )}
                           </span>
                           <div className="w-full h-56 bg-black rounded-xl overflow-hidden flex items-center justify-center">
                             {previewUrl ? (
@@ -1984,7 +1995,11 @@ function AdminContent() {
                                 allowFullScreen
                               />
                             ) : (
-                              <span className="text-gray-400 text-xs">Link YouTube belum tersedia</span>
+                              <span className="text-gray-400 text-xs">
+                                {isForm2Active
+                                  ? 'Link YouTube Video 2 belum tersedia'
+                                  : 'Link YouTube belum tersedia'}
+                              </span>
                             )}
                           </div>
                         </div>

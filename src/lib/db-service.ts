@@ -49,7 +49,11 @@ import {
   SpeedKickScoreDetail,
   BracketDrawing,
 } from '@/types/database';
-import { calculateMatchFinalScore, normalizeJudgeScoreDetail } from './bracket-logic';
+import {
+  calculateMatchFinalScore,
+  getRequiredFormsCount,
+  normalizeJudgeScoreDetail,
+} from './bracket-logic';
 
 // Initial Default Tournament Settings
 export const DEFAULT_SETTINGS: TournamentSettings = {
@@ -116,6 +120,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     gender: 'Putra',
     dan_level: 'Dan III',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+    youtube_url_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
     verification_notes: 'Berkas KTA & sertifikat Dan valid (Poomsae)',
     created_at: '2025-11-01T00:00:00.000Z',
@@ -137,6 +142,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     gender: 'Putra',
     dan_level: 'Dan II',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+    youtube_url_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
     verification_notes: 'Lolos verifikasi berkas (Poomsae)',
     created_at: '2025-11-01T00:00:00.000Z',
@@ -158,6 +164,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     gender: 'Putra',
     dan_level: 'Dan II',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+    youtube_url_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
     verification_notes: 'Lolos verifikasi berkas (Poomsae)',
     created_at: '2025-11-01T00:00:00.000Z',
@@ -242,6 +249,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     gender: 'Putri',
     dan_level: 'Dan I',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+    youtube_url_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
     verification_notes: 'Poomsae Recognized Junior Putri Prestasi terverifikasi',
     created_at: '2025-11-01T00:00:00.000Z',
@@ -263,6 +271,7 @@ export const DEFAULT_ATHLETES: Athlete[] = [
     gender: 'Campuran',
     dan_level: 'Dan II',
     youtube_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+    youtube_url_2: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
     verification_status: 'terverifikasi',
     verification_notes: 'Poomsae Freestyle Pair Prestasi terverifikasi',
     created_at: '2025-11-01T00:00:00.000Z',
@@ -2081,7 +2090,7 @@ class DataService {
       .filter((m) => m.is_current)
       .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
     if (currentMatches.length > 0) return currentMatches[0];
-    return arenaMatches.find((m) => m.status === 'aktif') || arenaMatches[0];
+    return arenaMatches.find((m) => m.status === 'aktif');
   }
 
   /**
@@ -2196,16 +2205,19 @@ class DataService {
     });
   }
 
-  public setActiveMatch(matchId: string, arenaCode: string) {
+  public setActiveMatch(matchId: string, arenaCode: string, activeForm: 1 | 2 = 1) {
     const now = new Date().toISOString();
     const prevById = new Map(this.matches.map((m) => [m.id, m]));
+    const targetForm: 1 | 2 = activeForm === 2 ? 2 : 1;
 
     this.matches = this.matches.map((m) => {
       if (m.arena_code === arenaCode) {
+        const isTarget = m.id === matchId;
         return {
           ...m,
-          is_current: m.id === matchId,
-          status: m.id === matchId ? 'aktif' : m.status === 'selesai' ? 'selesai' : 'menunggu',
+          is_current: isTarget,
+          status: isTarget ? 'aktif' : m.status === 'selesai' ? 'selesai' : 'menunggu',
+          active_form: isTarget ? targetForm : m.active_form,
           updated_at: now,
         };
       }
@@ -2220,12 +2232,58 @@ class DataService {
         .forEach((m) => {
           const prev = prevById.get(m.id);
           const wasTerminal = prev?.status === 'selesai' || prev?.status === 'dibatalkan';
-          const changed = !prev || prev.is_current !== m.is_current || prev.status !== m.status;
+          const changed =
+            !prev ||
+            prev.is_current !== m.is_current ||
+            prev.status !== m.status ||
+            prev.active_form !== m.active_form;
           if (!changed) return;
           if (wasTerminal && !this.isFirebaseAdmin) return;
           this.persistMatchUpdate(m, {
             is_current: m.is_current,
             status: m.status,
+            active_form: m.active_form,
+          });
+        });
+    }
+  }
+
+  public clearActiveMatch(arenaCode: string) {
+    const now = new Date().toISOString();
+    const prevById = new Map(this.matches.map((m) => [m.id, m]));
+
+    this.matches = this.matches.map((m) => {
+      if (m.arena_code === arenaCode && (m.is_current || m.status === 'aktif')) {
+        return {
+          ...m,
+          is_current: false,
+          status: m.status === 'selesai' ? 'selesai' : 'menunggu',
+          active_form: 1,
+          updated_at: now,
+        };
+      }
+      return m;
+    });
+
+    this.broadcastSlice('matches');
+
+    if (this.canWriteToFirestore()) {
+      this.matches
+        .filter((m) => m.arena_code === arenaCode)
+        .forEach((m) => {
+          const prev = prevById.get(m.id);
+          const wasTerminal = prev?.status === 'selesai' || prev?.status === 'dibatalkan';
+          const changed =
+            !prev ||
+            prev.is_current !== m.is_current ||
+            prev.status !== m.status ||
+            prev.active_form !== m.active_form;
+          if (!changed) return;
+          if (wasTerminal && !this.isFirebaseAdmin) return;
+          this.persistMatchUpdate(m, {
+            is_current: m.is_current,
+            status: m.status,
+            active_form: m.active_form,
           });
         });
     }
@@ -2655,7 +2713,9 @@ class DataService {
     if (exists) return null;
 
     const maxMatchNumber = this.matches.reduce((max, m) => Math.max(max, m.match_number), 0);
-    const formsCount = this.settings.forms_count || (athlete.category_type === 'speed_kick' ? 1 : 2);
+    const isSpeedKick = athlete.category_type === 'speed_kick';
+    const isFreestyle = !isSpeedKick && (athlete.category_name || '').toLowerCase().includes('freestyle');
+    const formsCount: 1 | 2 = getRequiredFormsCount(athlete);
     const now = new Date().toISOString();
 
     const newMatch: Match = {
@@ -2670,8 +2730,21 @@ class DataService {
       participation_type: athlete.participation_type,
       round: round,
       forms_count: formsCount,
-      poomsae_1: athlete.category_type === 'speed_kick' ? 'Speed Kick On Target' : athlete.level === 'pemula' ? 'Taegeuk 4 Jang' : 'Koryo',
-      poomsae_2: formsCount === 2 ? 'Taegeuk 8 Jang' : undefined,
+      poomsae_1: isSpeedKick
+        ? 'Speed Kick On Target'
+        : isFreestyle
+          ? 'Freestyle Video 1'
+          : athlete.level === 'pemula'
+            ? 'Taegeuk 1 Jang'
+            : 'Koryo',
+      poomsae_2:
+        formsCount === 2
+          ? isFreestyle
+            ? 'Freestyle Video 2'
+            : athlete.level === 'pemula'
+              ? 'Taegeuk 2 Jang'
+              : 'Taegeuk 8 Jang'
+          : undefined,
       active_form: 1,
       status: 'menunggu',
       is_current: false,

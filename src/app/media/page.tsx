@@ -27,6 +27,7 @@ import {
   calculateFormScore,
   calculateMatchFinalScore,
   getMatchJudgeScoreBreakdown,
+  isPrestasiTwoVideoTarget,
 } from '@/lib/bracket-logic';
 import { printRecapSheet } from '@/lib/export-utils';
 
@@ -54,16 +55,33 @@ export default function MediaProjectorPage() {
   const [selectedArena, setSelectedArena] = useState<ArenaCode>('A');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<'scoreboard' | 'standings'>('scoreboard');
-  const [settings, setSettings] = useState<TournamentSettings>(() => dbService.getSettings());
-  const [currentMatch, setCurrentMatch] = useState<Match | undefined>(() =>
-    dbService.getCurrentMatch('A')
-  );
-  const [arenaMatches, setArenaMatches] = useState<Match[]>(() => dbService.getMatches('A'));
-  const [athletesList, setAthletesList] = useState<Athlete[]>(() => dbService.getAthletes());
-  const [judgesList, setJudgesList] = useState<Judge[]>(() => dbService.getJudges());
-  const [arenaRoster, setArenaRoster] = useState<Record<string, string>>(() =>
-    dbService.getArenaRoster('A')
-  );
+  const [settings, setSettings] = useState<TournamentSettings>(() => ({
+    id: 'default',
+    name: 'Kejuaraan Taekwondo Poomsae',
+    arena_count: 1,
+    arena_names: ['Lapangan A'],
+    judges_per_session: 3,
+    has_backup_judge: true,
+    forms_count: 2,
+    speed_kick_body_point: 1.0,
+    speed_kick_head_point: 3.0,
+    speed_kick_spin_head_point: 4.0,
+    minor_deduction: 0.1,
+    major_deduction: 0.3,
+    gamjeom_penalty: 0.3,
+    accuracy_base: 4.0,
+    presentation_max: 6.0,
+    presentation_component_min: 0.5,
+    presentation_component_max: 2.0,
+    presentation_step: 0.05,
+    cutoff_high_low: false,
+    updated_at: '',
+  }));
+  const [currentMatch, setCurrentMatch] = useState<Match | undefined>(undefined);
+  const [arenaMatches, setArenaMatches] = useState<Match[]>([]);
+  const [athletesList, setAthletesList] = useState<Athlete[]>([]);
+  const [judgesList, setJudgesList] = useState<Judge[]>([]);
+  const [arenaRoster, setArenaRoster] = useState<Record<string, string>>({});
   const [highlightedJudges, setHighlightedJudges] = useState<Record<string, boolean>>({});
   const [scorePulse, setScorePulse] = useState(false);
   const prevScoreSnapshotRef = useRef<{
@@ -140,7 +158,8 @@ export default function MediaProjectorPage() {
     : undefined;
 
   const isSpeedKick = currentMatch?.category_type === 'speed_kick';
-  const activeForm: 1 | 2 = currentMatch?.active_form === 2 ? 2 : 1;
+  const isTwoForms = isPrestasiTwoVideoTarget(currentMatch, activeAthlete);
+  const activeForm: 1 | 2 = isTwoForms && currentMatch?.active_form === 2 ? 2 : 1;
 
   // Media always displays and evaluates J1, J2, J3 only (J4 and J5 are hidden on Media)
   const positions = MEDIA_JUDGE_POSITIONS;
@@ -171,7 +190,6 @@ export default function MediaProjectorPage() {
     Boolean(currentMatch) && positions.every((pos) => Boolean(form1Result.details[pos]));
   const form2AllSubmitted =
     Boolean(currentMatch) && positions.every((pos) => Boolean(form2Result.details[pos]));
-  const isTwoForms = !isSpeedKick && currentMatch?.forms_count === 2;
   const matchFinalCalc = currentMatch
     ? calculateMatchFinalScore(currentMatch, settings, positions)
     : null;
@@ -195,7 +213,7 @@ export default function MediaProjectorPage() {
     mainScoreCaption = 'NILAI AKHIR SPEED KICKING (RATA-RATA 3 JURI)';
   } else if (isTwoForms && activeForm === 2 && form1AllSubmitted && form2AllSubmitted && matchFinalCalc?.finalScore !== null && matchFinalCalc?.finalScore !== undefined) {
     mainScoreDisplay = matchFinalCalc.finalScore.toFixed(3);
-    mainScoreCaption = `ACT 1: ${form1Result.averageScore.toFixed(3)}  |  ACT 2: ${form2Result.averageScore.toFixed(3)}  |  NILAI AKHIR`;
+    mainScoreCaption = `VIDEO 1: ${form1Result.averageScore.toFixed(3)}  |  VIDEO 2: ${form2Result.averageScore.toFixed(3)}  |  NILAI AKHIR`;
   } else {
     mainScoreDisplay = activeFormResult.averageScore.toFixed(3);
     const gamjeomNote =
@@ -203,7 +221,7 @@ export default function MediaProjectorPage() {
         ? `  •  GAMJEOM -${activeFormResult.gamjeomAvg.toFixed(2)}`
         : '';
     mainScoreCaption = isTwoForms
-      ? `SKOR ACT ${activeForm} (RATA-RATA 3 JURI)${gamjeomNote}`
+      ? `SKOR VIDEO ${activeForm} (RATA-RATA 3 JURI)${gamjeomNote}`
       : `NILAI AKHIR (RATA-RATA 3 JURI)${gamjeomNote}`;
   }
 
@@ -238,7 +256,15 @@ export default function MediaProjectorPage() {
     const prev = prevScoreSnapshotRef.current;
     if (prev.contextKey !== contextKey) {
       prevScoreSnapshotRef.current = { contextKey, signatures: currentSignatures };
-      return;
+      const resetTimer = window.setTimeout(() => {
+        setHighlightedJudges({});
+        setScorePulse(false);
+        if (prev.contextKey !== '') {
+          // Automatically return Media back to initial scoreboard screen on match/video transition
+          setViewMode('scoreboard');
+        }
+      }, 0);
+      return () => window.clearTimeout(resetTimer);
     }
 
     const newlyUpdated: string[] = [];
@@ -287,7 +313,11 @@ export default function MediaProjectorPage() {
     `LAPANGAN ${selectedArena}`
   ).toUpperCase();
   const roundLabel = formatRoundLabel(currentMatch?.round);
-  const actLabel = isSpeedKick ? 'Speed Kick' : `Act ${activeForm}`;
+  const actLabel = isSpeedKick
+    ? 'Speed Kick'
+    : isTwoForms
+      ? `Video ${activeForm} (Act ${activeForm})`
+      : `Act ${activeForm}`;
   const topBannerText = currentMatch
     ? `${categoryTitle} | ${roundLabel} | ${actLabel}`
     : `LAPANGAN ${selectedArena} | MENUNGGU PARTAI`;
@@ -358,9 +388,11 @@ export default function MediaProjectorPage() {
     .map((m) => {
       const breakdown = getMatchJudgeScoreBreakdown(m, settings, positions);
       const isMatchSpeed = m.category_type === 'speed_kick';
+      const liveAth = athletesList.find((a) => a.id === m.athlete_id) || m.athlete;
+      const matchRequiresTwoVideos = isPrestasiTwoVideoTarget(m, liveAth);
       const allThreeDone = isMatchSpeed
         ? positions.every((pos) => Boolean(m.scores?.speed_kick_scores?.[pos]))
-        : m.forms_count === 2
+        : matchRequiresTwoVideos
           ? positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos])) &&
             positions.every((pos) => Boolean(m.scores?.form2_scores?.[pos]))
           : positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos]));

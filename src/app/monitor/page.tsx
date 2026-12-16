@@ -11,11 +11,12 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { PublicNavbar, PublicFooter } from '@/components/shared/public-layout';
 import { dbService } from '@/lib/db-service';
-import { Match, TournamentSettings } from '@/types/database';
+import { Athlete, Match, TournamentSettings } from '@/types/database';
 import {
   calculateFormScore,
   calculateMatchFinalScore,
   getMatchJudgeScoreBreakdown,
+  isPrestasiTwoVideoTarget,
 } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
@@ -27,8 +28,30 @@ export default function MonitorPage() {
   const [selectedArena, setSelectedArena] = useState<ArenaCode>('A');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
 
-  const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
-  const [matches, setMatches] = useState<Match[]>(dbService.getMatches());
+  const [settings, setSettings] = useState<TournamentSettings>(() => ({
+    id: 'default',
+    name: 'Kejuaraan Taekwondo Poomsae',
+    arena_count: 1,
+    arena_names: ['Lapangan A'],
+    judges_per_session: 3,
+    has_backup_judge: true,
+    forms_count: 2,
+    speed_kick_body_point: 1.0,
+    speed_kick_head_point: 3.0,
+    speed_kick_spin_head_point: 4.0,
+    minor_deduction: 0.1,
+    major_deduction: 0.3,
+    gamjeom_penalty: 0.3,
+    accuracy_base: 4.0,
+    presentation_max: 6.0,
+    presentation_component_min: 0.5,
+    presentation_component_max: 2.0,
+    presentation_step: 0.05,
+    cutoff_high_low: false,
+    updated_at: '',
+  }));
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [athletesList, setAthletesList] = useState<Athlete[]>([]);
   const activeArenas = getActiveArenaCodes(settings.arena_count);
 
   // Subscribe to real-time updates
@@ -39,6 +62,7 @@ export default function MonitorPage() {
       const validArenas = getActiveArenaCodes(latestSettings.arena_count);
       setSelectedArena((prev) => (validArenas.includes(prev) ? prev : validArenas[0]));
       setMatches(dbService.getMatches());
+      setAthletesList(dbService.getAthletes());
     };
 
     handleSync();
@@ -69,9 +93,11 @@ export default function MonitorPage() {
     .map((m) => {
       const breakdown = getMatchJudgeScoreBreakdown(m, settings, positions);
       const isSpeed = breakdown.isSpeedKick;
+      const liveAth = athletesList.find((a) => a.id === m.athlete_id) || m.athlete;
+      const matchTwoVideos = isPrestasiTwoVideoTarget(m, liveAth);
       const isFullyScored = isSpeed
         ? positions.every((pos) => Boolean(m.scores?.speed_kick_scores?.[pos]))
-        : m.forms_count === 2
+        : matchTwoVideos
           ? positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos])) &&
             positions.every((pos) => Boolean(m.scores?.form2_scores?.[pos]))
           : positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos]));
@@ -82,9 +108,12 @@ export default function MonitorPage() {
     )
     .sort((a, b) => (b.breakdown.overallAverage ?? 0) - (a.breakdown.overallAverage ?? 0));
 
+  const currentAthlete = currentMatch
+    ? athletesList.find((a) => a.id === currentMatch.athlete_id) || currentMatch.athlete
+    : undefined;
   const isSpeedKick = currentMatch?.category_type === 'speed_kick';
-  const activeForm: 1 | 2 =
-    currentMatch?.forms_count === 2 && currentMatch?.active_form === 2 ? 2 : 1;
+  const isTwoForms = isPrestasiTwoVideoTarget(currentMatch, currentAthlete);
+  const activeForm: 1 | 2 = isTwoForms && currentMatch?.active_form === 2 ? 2 : 1;
 
   const speedScores = currentMatch?.scores?.speed_kick_scores || {};
   const activeFormScores =
@@ -108,7 +137,7 @@ export default function MonitorPage() {
   const bothFormsComplete =
     Boolean(currentMatch) &&
     !isSpeedKick &&
-    currentMatch?.forms_count === 2 &&
+    isTwoForms &&
     form1SubmittedCount >= requiredJudgeCount &&
     activeForm === 2 &&
     allActiveJudgesSubmitted;
@@ -134,13 +163,12 @@ export default function MonitorPage() {
       finalScoreSubtitle = 'Rata-rata 3 Juri (Poin Speed Kicking)';
     } else if (bothFormsComplete && matchFinalCalc && matchFinalCalc.finalScore !== null) {
       displayedFinalText = matchFinalCalc.finalScore.toFixed(3);
-      finalScoreSubtitle = `Form 1: ${(matchFinalCalc.form1Score ?? 0).toFixed(3)} · Form 2: ${(matchFinalCalc.form2Score ?? 0).toFixed(3)}`;
+      finalScoreSubtitle = `Video 1: ${(matchFinalCalc.form1Score ?? 0).toFixed(3)} · Video 2: ${(matchFinalCalc.form2Score ?? 0).toFixed(3)}`;
     } else {
       displayedFinalText = activeFormResult.averageScore.toFixed(3);
-      finalScoreSubtitle =
-        currentMatch.forms_count === 2
-          ? `Skor Resmi Form ${activeForm} (3/3 Juri)`
-          : 'Nilai Akhir Resmi (3/3 Juri)';
+      finalScoreSubtitle = isTwoForms
+        ? `Skor Resmi Video ${activeForm} (3/3 Juri)`
+        : 'Nilai Akhir Resmi (3/3 Juri)';
     }
   }
 
@@ -315,7 +343,7 @@ export default function MonitorPage() {
                       <div>
                         <Badge variant="default" className="bg-[#C8102E] text-[10px] uppercase font-bold mb-1">
                           LAPANGAN {selectedArena} • PARTAI #{currentMatch.match_number}
-                          {!isSpeedKick && currentMatch.forms_count === 2 ? ` • FORM ${activeForm}` : ''}
+                          {!isSpeedKick && isTwoForms ? ` • VIDEO ${activeForm}` : ''}
                         </Badge>
                         <h2 className="text-xl md:text-2xl font-black">{currentMatch.athlete?.name}</h2>
                         {currentMatch.athlete?.athlete2_name && (

@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isPrestasiTwoVideoTarget,
+  getRequiredFormsCount,
+  calculateMatchFinalScore,
+  processCutoffAndGenerateFinals,
+} from './bracket-logic';
+import type { Match, ScoreDetail, TournamentSettings } from '../types/database';
+
+const BASE_SETTINGS: TournamentSettings = {
+  id: 'default',
+  name: 'Test Championship',
+  arena_count: 2,
+  arena_names: ['Lapangan A', 'Lapangan B'],
+  judges_per_session: 3,
+  has_backup_judge: true,
+  forms_count: 2,
+  speed_kick_body_point: 1.0,
+  speed_kick_head_point: 3.0,
+  speed_kick_spin_head_point: 4.0,
+  minor_deduction: 0.1,
+  major_deduction: 0.3,
+  gamjeom_penalty: 0.3,
+  accuracy_base: 4.0,
+  presentation_max: 6.0,
+  presentation_component_min: 0.5,
+  presentation_component_max: 2.0,
+  presentation_step: 0.05,
+  cutoff_high_low: false,
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+function makeScore(
+  pos: string,
+  accuracy: number,
+  speedPower: number,
+  rhythmTempo: number,
+  expressionEnergy: number
+): ScoreDetail {
+  const presentationTotal = Math.round((speedPower + rhythmTempo + expressionEnergy) * 100) / 100;
+  return {
+    judge_id: `judge-${pos}`,
+    judge_position: pos,
+    judge_name: `Wasit ${pos}`,
+    accuracy,
+    minor_deductions: 0,
+    major_deductions: 0,
+    speed_power: speedPower,
+    rhythm_tempo: rhythmTempo,
+    expression_energy: expressionEnergy,
+    presentation_total: presentationTotal,
+    gamjeom_count: 0,
+    gamjeom_penalty: 0,
+    total_score: Math.round((accuracy + presentationTotal) * 1000) / 1000,
+    submitted_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+test('ALL Prestasi level Poomsae age groups & styles require 2 videos', () => {
+  const cases = [
+    { level: 'prestasi', category_type: 'prestasi', age_group: 'Pra-Cadet', category_name: 'Recognized Individu Pra-Cadet Putra' },
+    { level: 'prestasi', category_type: 'prestasi', age_group: 'Cadet', category_name: 'Recognized Individu Cadet Putri' },
+    { level: 'prestasi', category_type: 'prestasi', age_group: 'Junior', category_name: 'Freestyle Individu Junior Putra' },
+    { level: 'prestasi', category_type: 'prestasi', age_group: 'Senior', category_name: 'Recognized Pair Senior' },
+    { level: 'prestasi', category_type: 'prestasi', age_group: 'Master', category_name: 'Freestyle Pair Master' },
+    // Even legacy match saved with forms_count: 1 and no youtube_url_2
+    { level: 'prestasi', category_type: 'prestasi', forms_count: 1, youtube_url_2: '' },
+  ];
+
+  for (const c of cases) {
+    assert.equal(isPrestasiTwoVideoTarget(c), true, `Expected 2 videos for ${JSON.stringify(c)}`);
+    assert.equal(getRequiredFormsCount(c), 2);
+  }
+});
+
+test('Pemula / Festival defaults to 1 video unless explicit youtube_url_2 is set', () => {
+  assert.equal(
+    isPrestasiTwoVideoTarget({ level: 'pemula', category_type: 'festival', forms_count: 1 }),
+    false
+  );
+  assert.equal(
+    getRequiredFormsCount({ level: 'pemula', category_type: 'festival', forms_count: 1 }),
+    1
+  );
+  assert.equal(
+    isPrestasiTwoVideoTarget({
+      level: 'pemula',
+      category_type: 'festival',
+      youtube_url_2: 'https://youtu.be/example2',
+    }),
+    true
+  );
+});
+
+test('Speed Kicking always uses 1 video even if level is prestasi or youtube_url_2 exists', () => {
+  assert.equal(
+    isPrestasiTwoVideoTarget({
+      level: 'prestasi',
+      category_type: 'speed_kick',
+      forms_count: 2,
+      youtube_url_2: 'https://youtu.be/example2',
+    }),
+    false
+  );
+  assert.equal(
+    getRequiredFormsCount({
+      level: 'prestasi',
+      category_type: 'speed_kick',
+    }),
+    1
+  );
+});
+
+test('calculateMatchFinalScore averages Video 1 and Video 2 across 3 judges accurately', () => {
+  const match: Match = {
+    id: 'm-prestasi-cadet',
+    match_number: 101,
+    arena_code: 'A',
+    athlete_id: 'ath-cadet',
+    category_name: 'Recognized Individu Cadet Putra',
+    category_type: 'prestasi',
+    level: 'prestasi',
+    participation_type: 'individu',
+    round: 'penyisihan',
+    forms_count: 2,
+    poomsae_1: 'Koryo',
+    poomsae_2: 'Taegeuk 8 Jang',
+    active_form: 2,
+    status: 'aktif',
+    is_current: true,
+    operator_notes: null,
+    final_score: null,
+    scores: {
+      form1_scores: {
+        J1: makeScore('J1', 3.4, 1.5, 1.5, 1.4), // 7.8
+        J2: makeScore('J2', 3.5, 1.5, 1.5, 1.5), // 8.0
+        J3: makeScore('J3', 3.6, 1.6, 1.5, 1.5), // 8.2
+      },
+      form2_scores: {
+        J1: makeScore('J1', 3.6, 1.6, 1.6, 1.6), // 8.4
+        J2: makeScore('J2', 3.7, 1.7, 1.6, 1.6), // 8.6
+        J3: makeScore('J3', 3.8, 1.7, 1.7, 1.6), // 8.8
+      },
+    },
+    started_at: null,
+    completed_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  const res = calculateMatchFinalScore(match, BASE_SETTINGS, ['J1', 'J2', 'J3']);
+  assert.equal(res.form1Score, 8.0);
+  assert.equal(res.form2Score, 8.6);
+  assert.equal(res.finalScore, 8.3);
+});
+
+test('processCutoffAndGenerateFinals creates Prestasi finals with forms_count=2', () => {
+  const prelimMatches: Match[] = Array.from({ length: 10 }, (_, idx) => ({
+    id: `m-pre-${idx + 1}`,
+    match_number: 100 + idx + 1,
+    arena_code: 'A',
+    athlete_id: `ath-${idx + 1}`,
+    category_name: 'Freestyle Individu Junior Putra',
+    category_type: 'prestasi',
+    level: 'prestasi',
+    participation_type: 'individu',
+    round: 'penyisihan',
+    forms_count: 1, // legacy 1-form value should still upgrade to 2 in finals
+    poomsae_1: 'Freestyle Video 1',
+    active_form: 1,
+    status: 'selesai',
+    is_current: false,
+    operator_notes: null,
+    final_score: 7.0 + idx * 0.1,
+    scores: { form1_scores: {}, form2_scores: {} },
+    started_at: null,
+    completed_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  }));
+
+  const { advancedMatches } = processCutoffAndGenerateFinals(prelimMatches, BASE_SETTINGS, 200);
+  assert.equal(advancedMatches.length, 8);
+  for (const m of advancedMatches) {
+    assert.equal(m.forms_count, 2);
+    assert.equal(m.poomsae_2, 'Freestyle Video 2');
+  }
+});

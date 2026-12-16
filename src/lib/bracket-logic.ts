@@ -9,6 +9,65 @@ function roundTo3(value: number): number {
 }
 
 /**
+ * Determine whether a match or athlete requires 2 videos (Video 1 & Video 2):
+ * - Speed Kicking: always 1 video
+ * - ALL Prestasi level Poomsae (all age groups, Recognized & Freestyle): ALWAYS 2 videos
+ * - Pemula / Festival: 1 video (unless an explicit second video URL is provided)
+ */
+export function isPrestasiTwoVideoTarget(
+  matchOrAthlete?: {
+    category_type?: string | null;
+    level?: string | null;
+    forms_count?: number;
+    athlete?: {
+      category_type?: string | null;
+      level?: string | null;
+      youtube_url_2?: string | null;
+    } | null;
+    youtube_url_2?: string | null;
+  } | null,
+  liveAthlete?: {
+    category_type?: string | null;
+    level?: string | null;
+    youtube_url_2?: string | null;
+  } | null
+): boolean {
+  if (!matchOrAthlete && !liveAthlete) return false;
+  const catType = (
+    matchOrAthlete?.category_type ||
+    liveAthlete?.category_type ||
+    matchOrAthlete?.athlete?.category_type ||
+    ''
+  ).toLowerCase();
+  if (catType === 'speed_kick') return false;
+
+  const level = (
+    matchOrAthlete?.level ||
+    liveAthlete?.level ||
+    matchOrAthlete?.athlete?.level ||
+    ''
+  ).toLowerCase();
+
+  if (level === 'prestasi' || catType === 'prestasi') {
+    return true;
+  }
+
+  const hasSecondUrl = Boolean(
+    (liveAthlete?.youtube_url_2 || '').trim() ||
+      (matchOrAthlete?.youtube_url_2 || '').trim() ||
+      (matchOrAthlete?.athlete?.youtube_url_2 || '').trim()
+  );
+  return hasSecondUrl;
+}
+
+export function getRequiredFormsCount(
+  matchOrAthlete?: Parameters<typeof isPrestasiTwoVideoTarget>[0],
+  liveAthlete?: Parameters<typeof isPrestasiTwoVideoTarget>[1]
+): 1 | 2 {
+  return isPrestasiTwoVideoTarget(matchOrAthlete, liveAthlete) ? 2 : 1;
+}
+
+/**
  * Normalize a single judge's Poomsae ScoreDetail so accuracy, presentation_total,
  * gamjeom_penalty, and total_score are always 100% mathematically consistent.
  */
@@ -403,19 +462,21 @@ export function compareMatchesWithTieBreaker(a: Match, b: Match, settings: Tourn
   // Tie-breaker 1: Total Presentation
   const form1A = calculateFormScore(a.scores?.form1_scores || {}, settings);
   const form2A = calculateFormScore(a.scores?.form2_scores || {}, settings);
-  const presA = (form1A.presentationAvg + form2A.presentationAvg) / (a.forms_count === 2 ? 2 : 1);
+  const denomA = form1A.submittedCount > 0 && form2A.submittedCount > 0 ? 2 : 1;
+  const presA = (form1A.presentationAvg + form2A.presentationAvg) / denomA;
 
   const form1B = calculateFormScore(b.scores?.form1_scores || {}, settings);
   const form2B = calculateFormScore(b.scores?.form2_scores || {}, settings);
-  const presB = (form1B.presentationAvg + form2B.presentationAvg) / (b.forms_count === 2 ? 2 : 1);
+  const denomB = form1B.submittedCount > 0 && form2B.submittedCount > 0 ? 2 : 1;
+  const presB = (form1B.presentationAvg + form2B.presentationAvg) / denomB;
 
   if (Math.abs(presB - presA) > 0.0001) {
     return presB - presA;
   }
 
   // Tie-breaker 2: Total Accuracy
-  const accA = (form1A.accuracyAvg + form2A.accuracyAvg) / (a.forms_count === 2 ? 2 : 1);
-  const accB = (form1B.accuracyAvg + form2B.accuracyAvg) / (b.forms_count === 2 ? 2 : 1);
+  const accA = (form1A.accuracyAvg + form2A.accuracyAvg) / denomA;
+  const accB = (form1B.accuracyAvg + form2B.accuracyAvg) / denomB;
   if (Math.abs(accB - accA) > 0.0001) {
     return accB - accA;
   }
@@ -466,31 +527,38 @@ export function processCutoffAndGenerateFinals(
   // Inverted order for Final: lowest score (Rank 8) plays first, highest (Rank 1) plays last
   const finalOrder = [...top8].reverse();
 
-  const advancedMatches: Match[] = finalOrder.map((item, idx) => ({
-    id: `final-${item.match.id}-${Date.now()}-${idx}`,
-    match_number: startingMatchNumber + idx + 1,
-    arena_code: item.match.arena_code,
-    athlete_id: item.match.athlete_id,
-    athlete: item.match.athlete,
-    category_name: item.match.category_name,
-    category_type: item.match.category_type,
-    level: item.match.level,
-    participation_type: item.match.participation_type,
-    round: 'final',
-    forms_count: item.match.forms_count,
-    poomsae_1: item.match.poomsae_1,
-    poomsae_2: item.match.poomsae_2,
-    active_form: 1,
-    status: 'menunggu',
-    is_current: false,
-    operator_notes: `Lolos Final (Seed Rank #${item.rank} Penyisihan dgn skor ${item.score.toFixed(3)})`,
-    final_score: null,
-    scores: { form1_scores: {}, form2_scores: {} },
-    started_at: null,
-    completed_at: null,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  }));
+  const advancedMatches: Match[] = finalOrder.map((item, idx) => {
+    const requiredForms = getRequiredFormsCount(item.match);
+    const isFreestyle = getPoomsaeStyle(item.match.category_name) === 'Freestyle';
+    return {
+      id: `final-${item.match.id}-${Date.now()}-${idx}`,
+      match_number: startingMatchNumber + idx + 1,
+      arena_code: item.match.arena_code,
+      athlete_id: item.match.athlete_id,
+      athlete: item.match.athlete,
+      category_name: item.match.category_name,
+      category_type: item.match.category_type,
+      level: item.match.level,
+      participation_type: item.match.participation_type,
+      round: 'final',
+      forms_count: requiredForms,
+      poomsae_1: item.match.poomsae_1 || (isFreestyle ? 'Freestyle Video 1' : 'Koryo'),
+      poomsae_2:
+        requiredForms === 2
+          ? item.match.poomsae_2 || (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang')
+          : undefined,
+      active_form: 1,
+      status: 'menunggu',
+      is_current: false,
+      operator_notes: `Lolos Final (Seed Rank #${item.rank} Penyisihan dgn skor ${item.score.toFixed(3)})`,
+      final_score: null,
+      scores: { form1_scores: {}, form2_scores: {} },
+      started_at: null,
+      completed_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+  });
 
   return {
     advancedMatches,
