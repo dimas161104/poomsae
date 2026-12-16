@@ -958,56 +958,282 @@ export function groupPemulaByClass(
   return classes;
 }
 
-export interface SpeedKickBracketClass {
-  key: string;
-  className: string;
-  ageGroup: string;
-  gender: 'Putra' | 'Putri' | 'Campuran';
-  level: 'pemula' | 'prestasi';
+export interface SpeedKickPoolGroup {
+  poolIndex: number;
+  poolCode: string;
+  groupName: string;
   athletes: Athlete[];
 }
 
-export function groupSpeedKickAthletes(athletes: Athlete[]): SpeedKickBracketClass[] {
+export interface SpeedKickBracketClass {
+  key: string;
+  drawId: string;
+  className: string;
+  ageGroup: string;
+  gender: 'Putra' | 'Putri' | 'Campuran';
+  athletes: Athlete[];
+  pools: SpeedKickPoolGroup[];
+  isDrawn: boolean;
+  drawnAt: string | null;
+  drawCount: number;
+  drawnBy: string | null;
+  hasUndrawnAthletes: boolean;
+}
+
+function normalizeBracketAgeGroup(raw?: string | null, fallback = 'Pra-Cadet'): string {
+  const trimmed = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return fallback;
+  return trimmed
+    .replace(/^pra\s*-\s*cadet/i, 'Pra-Cadet')
+    .replace(/^pra\s+cadet/i, 'Pra-Cadet');
+}
+
+/**
+ * Generates a deterministic Firestore-safe document ID for a Speed Kicking Gender & Age Group class.
+ */
+export function buildSpeedKickDrawId(gender: string, ageGroup: string): string {
+  const gSlug = gender.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'putra';
+  const aSlug = ageGroup.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'speedkick';
+  return `speedkick-${gSlug}-${aSlug}`.slice(0, 120);
+}
+
+/**
+ * Speed Kicking Grouping Logic (follows the exact same Pool concept as Poomsae Pemula):
+ * Groups Speed Kicking athletes by:
+ *   1. Jenis Kelamin / Gender (Putra, Putri, Campuran)
+ *   2. Kelompok Umur (age_group)
+ * Applies saved Drawing order (Urutan Tampil) when available; otherwise sorts A-Z.
+ * Divides each class into Pools of 3 (or 4) athletes so every participant wins a medal (Emas, Perak, Perunggu).
+ */
+export function groupSpeedKickAthletes(
+  athletes: Athlete[],
+  drawings?: Record<string, BracketDrawing>,
+  poolSize: 3 | 4 = 3
+): SpeedKickBracketClass[] {
   const eligible = athletes.filter(
-    (a) => a.category_type === 'speed_kick' && a.verification_status !== 'ditolak'
+    (a) =>
+      (a.category_type === 'speed_kick' ||
+        (a.category_name || '').toLowerCase().includes('speed kick')) &&
+      a.verification_status !== 'ditolak'
   );
 
-  const map = new Map<string, SpeedKickBracketClass>();
+  const map = new Map<string, Omit<SpeedKickBracketClass, 'pools'>>();
+
   for (const ath of eligible) {
-    const ageGroup = (ath.age_group || 'Senior').trim();
+    const ageGroup = normalizeBracketAgeGroup(ath.age_group, 'Pra-Cadet');
     const gender: 'Putra' | 'Putri' | 'Campuran' =
       ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
-    const level: 'pemula' | 'prestasi' = ath.level === 'pemula' ? 'pemula' : 'prestasi';
-    const levelLabel = level === 'pemula' ? 'Pemula' : 'Prestasi';
-    const key = `sk|${ageGroup.toLowerCase()}|${gender}|${level}`;
 
+    const key = `speedkick|${gender}|${ageGroup.toLowerCase()}`;
+    const drawId = buildSpeedKickDrawId(gender, ageGroup);
     const existing = map.get(key);
     if (existing) {
       existing.athletes.push(ath);
     } else {
       map.set(key, {
         key,
-        className: `Speed Kicking • ${ageGroup} • ${gender} • ${levelLabel}`,
+        drawId,
+        className: `${gender} • ${ageGroup}`,
         ageGroup,
         gender,
-        level,
         athletes: [ath],
+        isDrawn: false,
+        drawnAt: null,
+        drawCount: 0,
+        drawnBy: null,
+        hasUndrawnAthletes: false,
       });
     }
   }
 
-  const classes = Array.from(map.values());
+  const classes: SpeedKickBracketClass[] = Array.from(map.values()).map((cls) => {
+    const savedDraw = drawings?.[cls.drawId];
+    let orderedAthletes: Athlete[];
+    let isDrawn = false;
+    let drawnAt: string | null = null;
+    let drawCount = 0;
+    let drawnBy: string | null = null;
+    let hasUndrawnAthletes = false;
+
+    if (savedDraw && Array.isArray(savedDraw.ordered_athlete_ids) && savedDraw.ordered_athlete_ids.length > 0) {
+      const byId = new Map(cls.athletes.map((a) => [a.id, a]));
+      const drawnList: Athlete[] = [];
+      const seen = new Set<string>();
+      for (const id of savedDraw.ordered_athlete_ids) {
+        const found = byId.get(id);
+        if (found && !seen.has(id)) {
+          drawnList.push(found);
+          seen.add(id);
+        }
+      }
+      const remaining = cls.athletes
+        .filter((a) => !seen.has(a.id))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+
+      if (drawnList.length > 0) {
+        orderedAthletes = [...drawnList, ...remaining];
+        isDrawn = true;
+        drawnAt = savedDraw.drawn_at || null;
+        drawCount = savedDraw.draw_count || 1;
+        drawnBy = savedDraw.drawn_by || null;
+        hasUndrawnAthletes = remaining.length > 0;
+      } else {
+        orderedAthletes = [...cls.athletes].sort((a, b) =>
+          a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })
+        );
+      }
+    } else {
+      orderedAthletes = [...cls.athletes].sort((a, b) =>
+        a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })
+      );
+    }
+
+    const pools: SpeedKickPoolGroup[] = [];
+    for (let i = 0; i < orderedAthletes.length; i += poolSize) {
+      const chunk = orderedAthletes.slice(i, i + poolSize);
+      if (chunk.length === 1 && pools.length > 0) {
+        pools[pools.length - 1].athletes.push(...chunk);
+      } else {
+        const idx = pools.length;
+        const poolCode = `Pool ${getPoolLetter(idx)}`;
+        pools.push({
+          poolIndex: idx,
+          poolCode,
+          groupName: `${poolCode} • ${cls.gender} ${cls.ageGroup} (Speed Kicking)`.slice(0, 120),
+          athletes: chunk,
+        });
+      }
+    }
+
+    return {
+      ...cls,
+      athletes: orderedAthletes,
+      pools,
+      isDrawn,
+      drawnAt,
+      drawCount,
+      drawnBy,
+      hasUndrawnAthletes,
+    };
+  });
+
   classes.sort((a, b) => {
-    const ageDiff =
-      (AGE_GROUP_ORDER[a.ageGroup.toLowerCase()] ?? 99) -
-      (AGE_GROUP_ORDER[b.ageGroup.toLowerCase()] ?? 99);
-    if (ageDiff !== 0) return ageDiff;
     const genderDiff = (GENDER_ORDER[a.gender] ?? 99) - (GENDER_ORDER[b.gender] ?? 99);
     if (genderDiff !== 0) return genderDiff;
-    return a.level === b.level ? 0 : a.level === 'prestasi' ? -1 : 1;
+
+    const ageDiff = getAgeGroupRank(a.ageGroup) - getAgeGroupRank(b.ageGroup);
+    if (ageDiff !== 0) return ageDiff;
+
+    return a.ageGroup.localeCompare(b.ageGroup, 'id', { sensitivity: 'base' });
   });
 
   return classes;
+}
+
+/**
+ * Evaluates scoring progress & champion standings for a single Speed Kicking pool (1 kelompok).
+ * Follows the exact same rule as Poomsae Pemula: Champion / medal labels (Juara 1 Emas,
+ * Juara 2 Perak, Juara 3 Perunggu) ONLY appear after EVERY athlete in that pool finishes scoring.
+ */
+export function evaluateSpeedKickPoolStandings(
+  pool: Pick<SpeedKickPoolGroup, 'groupName' | 'athletes'>,
+  matches: Match[],
+  settings?: TournamentSettings
+): PemulaPoolStandingResult {
+  const byAthleteId: Record<string, PemulaAthleteStanding> = {};
+
+  const rows = pool.athletes.map((ath, originalIdx) => {
+    const candidates = matches.filter(
+      (m) =>
+        m.athlete_id === ath.id &&
+        m.category_type === 'speed_kick' &&
+        m.status !== 'dibatalkan'
+    );
+
+    const sortedCandidates = [...candidates].sort((a, b) => {
+      const aExact = a.group_name === pool.groupName ? 1 : 0;
+      const bExact = b.group_name === pool.groupName ? 1 : 0;
+      const aDone = a.status === 'selesai' ? 1 : 0;
+      const bDone = b.status === 'selesai' ? 1 : 0;
+      if (aExact !== bExact && (aDone || bDone)) {
+        if (aExact && aDone && !(bExact && bDone)) return -1;
+        if (bExact && bDone && !(aExact && aDone)) return 1;
+      }
+      if (aDone !== bDone) return bDone - aDone;
+      if (aExact !== bExact) return bExact - aExact;
+      return (b.updated_at || '').localeCompare(a.updated_at || '');
+    });
+
+    const match = sortedCandidates[0] || null;
+    const breakdown = match ? getMatchJudgeScoreBreakdown(match, settings) : null;
+    const rawScore =
+      match && typeof match.speed_kick_total_points === 'number' && match.speed_kick_total_points > 0
+        ? match.speed_kick_total_points
+        : match && typeof match.final_score === 'number' && match.final_score > 0
+          ? match.final_score
+          : breakdown && typeof breakdown.overallAverage === 'number' && breakdown.overallAverage > 0
+            ? breakdown.overallAverage
+            : null;
+
+    const isScored = Boolean(match && match.status === 'selesai' && rawScore !== null && rawScore > 0);
+    const isInProgress = Boolean(match && !isScored && (match.status === 'aktif' || match.is_current));
+
+    return {
+      athleteId: ath.id,
+      originalIdx,
+      match,
+      score: rawScore,
+      isScored,
+      isInProgress,
+    };
+  });
+
+  const completedCount = rows.filter((r) => r.isScored).length;
+  const totalCount = pool.athletes.length;
+  const isPoolCompleted = totalCount > 0 && completedCount === totalCount;
+
+  const rankByAthlete = new Map<string, number>();
+  if (isPoolCompleted) {
+    const ranked = [...rows].sort((a, b) => {
+      const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
+      if (Math.abs(scoreDiff) > 0.0001) return scoreDiff;
+      return a.originalIdx - b.originalIdx;
+    });
+    ranked.forEach((item, idx) => {
+      rankByAthlete.set(item.athleteId, idx + 1);
+    });
+  }
+
+  for (const row of rows) {
+    const rank = isPoolCompleted ? (rankByAthlete.get(row.athleteId) ?? null) : null;
+    const medalInfo = rank !== null ? determinePemulaMedal(rank) : null;
+    const juaraLabel =
+      rank === null
+        ? null
+        : rank === 1
+          ? 'Juara 1'
+          : rank === 2
+            ? 'Juara 2'
+            : 'Juara 3';
+
+    byAthleteId[row.athleteId] = {
+      athleteId: row.athleteId,
+      match: row.match,
+      score: row.score,
+      isScored: row.isScored,
+      isInProgress: row.isInProgress,
+      rank,
+      juaraLabel,
+      medalInfo,
+    };
+  }
+
+  return {
+    isPoolCompleted,
+    completedCount,
+    totalCount,
+    byAthleteId,
+  };
 }
 
 export function determinePemulaMedal(rank: number): {
@@ -1161,6 +1387,94 @@ export function evaluatePemulaPoolStandings(
 
   return {
     isPoolCompleted,
+    completedCount,
+    totalCount,
+    byAthleteId,
+  };
+}
+
+export interface PrestasiAthleteProgress {
+  athleteId: string;
+  match: Match | null;
+  score: number | null;
+  isScored: boolean;
+  isInProgress: boolean;
+  round: string | null;
+}
+
+export interface PrestasiClassProgressResult {
+  isClassCompleted: boolean;
+  completedCount: number;
+  totalCount: number;
+  byAthleteId: Record<string, PrestasiAthleteProgress>;
+}
+
+/**
+ * Evaluates scoring progress for a Prestasi bracket class (per athlete and for the whole class).
+ * An athlete is considered "selesai dinilai" if they have a completed Prestasi match (status === 'selesai')
+ * with a valid score (> 0). The class is completed when every athlete in the class is scored.
+ */
+export function evaluatePrestasiClassProgress(
+  cls: Pick<PrestasiBracketClass, 'className' | 'athletes'>,
+  matches: Match[],
+  settings?: TournamentSettings
+): PrestasiClassProgressResult {
+  const byAthleteId: Record<string, PrestasiAthleteProgress> = {};
+  const classLabel = cls.className.slice(0, 120);
+
+  let completedCount = 0;
+
+  for (const ath of cls.athletes) {
+    const candidates = matches.filter(
+      (m) =>
+        m.athlete_id === ath.id &&
+        m.category_type !== 'speed_kick' &&
+        m.status !== 'dibatalkan' &&
+        (m.level === 'prestasi' || m.group_name === classLabel)
+    );
+
+    const sortedCandidates = [...candidates].sort((a, b) => {
+      const aDone = a.status === 'selesai' ? 1 : 0;
+      const bDone = b.status === 'selesai' ? 1 : 0;
+      if (aDone !== bDone) return bDone - aDone;
+      // Prefer final over penyisihan if both completed
+      const aFinal = a.round === 'final' ? 1 : 0;
+      const bFinal = b.round === 'final' ? 1 : 0;
+      if (aFinal !== bFinal) return bFinal - aFinal;
+      const aExact = a.group_name === classLabel ? 1 : 0;
+      const bExact = b.group_name === classLabel ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return (b.updated_at || '').localeCompare(a.updated_at || '');
+    });
+
+    const match = sortedCandidates[0] || null;
+    const breakdown = match ? getMatchJudgeScoreBreakdown(match, settings) : null;
+    const rawScore =
+      match && typeof match.final_score === 'number' && match.final_score > 0
+        ? match.final_score
+        : breakdown && typeof breakdown.overallAverage === 'number' && breakdown.overallAverage > 0
+          ? breakdown.overallAverage
+          : null;
+
+    const isScored = Boolean(match && match.status === 'selesai' && rawScore !== null && rawScore > 0);
+    const isInProgress = Boolean(match && !isScored && (match.status === 'aktif' || match.is_current));
+    if (isScored) completedCount++;
+
+    byAthleteId[ath.id] = {
+      athleteId: ath.id,
+      match,
+      score: rawScore,
+      isScored,
+      isInProgress,
+      round: match?.round || null,
+    };
+  }
+
+  const totalCount = cls.athletes.length;
+  const isClassCompleted = totalCount > 0 && completedCount === totalCount;
+
+  return {
+    isClassCompleted,
     completedCount,
     totalCount,
     byAthleteId,

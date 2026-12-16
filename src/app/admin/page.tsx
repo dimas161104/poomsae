@@ -9,7 +9,7 @@ import {
   RotateCcw, Download, Plus, Trash2, Edit, Save, RefreshCw,
   Video, Eye, Filter, ArrowRight, UserCheck, UserX, Award, Activity,
   GitBranch, Monitor, BarChart3, Search, Play, Pause, Clock, ExternalLink,
-  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus
+  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus, Zap
 } from 'lucide-react';
 import { AdminLayout } from '@/components/shared/admin-layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -35,10 +35,15 @@ import {
   runPrestasiClassDrawing,
   groupPemulaByClass,
   evaluatePemulaPoolStandings,
+  evaluatePrestasiClassProgress,
+  groupSpeedKickAthletes,
+  evaluateSpeedKickPoolStandings,
   getMatchJudgeScoreBreakdown,
   type PrestasiBracketClass,
   type PemulaBracketClass,
   type PemulaPoolGroup,
+  type SpeedKickBracketClass,
+  type SpeedKickPoolGroup,
   type PoomsaeStyle,
 } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
@@ -54,7 +59,7 @@ function AdminContent() {
   const [savingStaffUid, setSavingStaffUid] = useState<string | null>(null);
   const tabParam = searchParams.get('tab');
 
-  const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'rekap' | 'reset'>(
+  const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'reset'>(
     tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings'
   );
 
@@ -89,6 +94,21 @@ function AdminContent() {
     | null
   >(null);
   const [isResettingPemulaDrawing, setIsResettingPemulaDrawing] = useState(false);
+
+  // Dedicated Bagan Speed Kicking states (same pool concept as Bagan Pemula)
+  const [speedKickPoolSize, setSpeedKickPoolSize] = useState<3 | 4>(3);
+  const [speedKickAgeFilter, setSpeedKickAgeFilter] = useState<string>('ALL');
+  const [speedKickGenderFilter, setSpeedKickGenderFilter] = useState<'ALL' | 'Putra' | 'Putri' | 'Campuran'>('ALL');
+  const [speedKickDrawFilter, setSpeedKickDrawFilter] = useState<'ALL' | 'DRAWN' | 'UNDRAWN'>('ALL');
+  const [selectedSpeedKickArena, setSelectedSpeedKickArena] = useState<Record<string, ArenaCode>>({});
+  const [drawingSpeedKickClassKey, setDrawingSpeedKickClassKey] = useState<string | null>(null);
+  const [isDrawingAllSpeedKick, setIsDrawingAllSpeedKick] = useState(false);
+  const [resetSpeedKickDrawingTarget, setResetSpeedKickDrawingTarget] = useState<
+    | { mode: 'single'; cls: SpeedKickBracketClass; scheduledCount: number }
+    | { mode: 'all'; classes: SpeedKickBracketClass[] }
+    | null
+  >(null);
+  const [isResettingSpeedKickDrawing, setIsResettingSpeedKickDrawing] = useState(false);
 
   const [alertMessage, setAlertMessage] = useState('');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
@@ -1179,6 +1199,289 @@ function AdminContent() {
     );
   };
 
+  // Run official random drawing for a single Speed Kicking class (same concept as Pemula)
+  const handleDrawSpeedKickClass = async (cls: SpeedKickBracketClass) => {
+    if (cls.athletes.length === 0) return;
+    setDrawingSpeedKickClassKey(cls.key);
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    try {
+      const drawnAthletes = runPrestasiClassDrawing(
+        cls.athletes,
+        cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+      );
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      await dbService.saveBracketDrawing({
+        id: cls.drawId,
+        class_key: cls.key,
+        class_name: `Speed Kicking • ${cls.className}`,
+        gender: cls.gender,
+        age_group: cls.ageGroup,
+        ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+        drawn_at: new Date().toISOString(),
+        drawn_by: drawnBy,
+        draw_count: (cls.drawCount || 0) + 1,
+      });
+      setAlertMessage(
+        `Drawing Bagan Speed Kicking "${cls.className}" selesai! Urutan pool resmi (${cls.pools.length} pool, ${drawnAthletes.length} atlet) telah disimpan.`
+      );
+    } finally {
+      setDrawingSpeedKickClassKey(null);
+    }
+  };
+
+  // Run official random drawing for all currently filtered Speed Kicking classes
+  const handleDrawAllSpeedKickClasses = async (classesToDraw: SpeedKickBracketClass[]) => {
+    const nonEmpty = classesToDraw.filter((c) => c.athletes.length > 0);
+    if (nonEmpty.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Speed Kicking yang dapat di-drawing.');
+      return;
+    }
+    setIsDrawingAllSpeedKick(true);
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    try {
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      const nowIso = new Date().toISOString();
+      const drawings: BracketDrawing[] = nonEmpty.map((cls) => {
+        const drawnAthletes = runPrestasiClassDrawing(
+          cls.athletes,
+          cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+        );
+        return {
+          id: cls.drawId,
+          class_key: cls.key,
+          class_name: `Speed Kicking • ${cls.className}`,
+          gender: cls.gender,
+          age_group: cls.ageGroup,
+          ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+          drawn_at: nowIso,
+          drawn_by: drawnBy,
+          draw_count: (cls.drawCount || 0) + 1,
+        };
+      });
+      await dbService.saveMultipleBracketDrawings(drawings);
+      setAlertMessage(
+        `Drawing selesai untuk ${drawings.length} kelas Bagan Speed Kicking! Seluruh komposisi Pool & Urutan Tampil resmi telah tersimpan.`
+      );
+    } finally {
+      setIsDrawingAllSpeedKick(false);
+    }
+  };
+
+  // Confirm reset (cancel) drawing for single or multiple Speed Kicking classes
+  const handleConfirmResetSpeedKickDrawing = async () => {
+    if (!resetSpeedKickDrawingTarget) return;
+    setIsResettingSpeedKickDrawing(true);
+    try {
+      if (resetSpeedKickDrawingTarget.mode === 'single') {
+        const { cls } = resetSpeedKickDrawingTarget;
+        await dbService.resetBracketDrawing(cls.drawId);
+        setAlertMessage(
+          `Drawing Bagan Speed Kicking "${cls.className}" berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      } else {
+        const drawnIds = resetSpeedKickDrawingTarget.classes.map((c) => c.drawId);
+        await dbService.resetMultipleBracketDrawings(drawnIds);
+        setAlertMessage(
+          `Drawing untuk ${drawnIds.length} kelas Bagan Speed Kicking berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      }
+      setResetSpeedKickDrawingTarget(null);
+    } finally {
+      setIsResettingSpeedKickDrawing(false);
+    }
+  };
+
+  // Schedule a single Speed Kicking pool into an Arena
+  const handleScheduleSingleSpeedKickPool = (
+    cls: SpeedKickBracketClass,
+    pool: SpeedKickPoolGroup,
+    targetArena: ArenaCode
+  ) => {
+    const existingSpeedKickIds = new Set(
+      matches
+        .filter((m) => m.category_type === 'speed_kick' && m.status !== 'dibatalkan')
+        .map((m) => m.athlete_id)
+    );
+    const toSchedule = pool.athletes
+      .map((ath, idx) => ({ ath, orderNum: idx + 1 }))
+      .filter(({ ath }) => !existingSpeedKickIds.has(ath.id));
+
+    if (toSchedule.length === 0) {
+      setAlertMessage(`Seluruh atlet pada ${pool.groupName} sudah terjadwal di lapangan.`);
+      return;
+    }
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+
+    const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
+      currentNum++;
+      return {
+        id: `match-sk-${Date.now()}-${idx}-${ath.id}`,
+        match_number: currentNum,
+        arena_code: targetArena,
+        athlete_id: ath.id,
+        athlete: ath,
+        category_name: (ath.category_name || `Speed Kicking • ${cls.className}`).slice(0, 160),
+        category_type: 'speed_kick',
+        level: ath.level ?? null,
+        participation_type: 'individu',
+        round: 'final',
+        group_name: pool.groupName.slice(0, 120),
+        forms_count: 1,
+        poomsae_1: 'Speed Kicking 60 Detik',
+        poomsae_2: undefined,
+        active_form: 1,
+        status: 'menunggu',
+        is_current: false,
+        operator_notes: `${pool.groupName} • Urutan #${orderNum} • Perebutan Medali`.slice(0, 300),
+        final_score: null,
+        scores: { form1_scores: {}, form2_scores: {}, speed_kick_scores: {} },
+        started_at: null,
+        completed_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+    });
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} atlet dari ${pool.groupName} ke Lapangan ${targetArena}!`
+    );
+  };
+
+  // Schedule all pools of a single Speed Kicking class into an Arena
+  const handleScheduleSpeedKickClass = (cls: SpeedKickBracketClass, targetArena: ArenaCode) => {
+    const existingSpeedKickIds = new Set(
+      matches
+        .filter((m) => m.category_type === 'speed_kick' && m.status !== 'dibatalkan')
+        .map((m) => m.athlete_id)
+    );
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+    const newMatches: Match[] = [];
+
+    cls.pools.forEach((pool) => {
+      pool.athletes.forEach((ath, orderIdx) => {
+        if (existingSpeedKickIds.has(ath.id)) return;
+        existingSpeedKickIds.add(ath.id);
+        currentNum++;
+        newMatches.push({
+          id: `match-sk-${Date.now()}-${newMatches.length}-${ath.id}`,
+          match_number: currentNum,
+          arena_code: targetArena,
+          athlete_id: ath.id,
+          athlete: ath,
+          category_name: (ath.category_name || `Speed Kicking • ${cls.className}`).slice(0, 160),
+          category_type: 'speed_kick',
+          level: ath.level ?? null,
+          participation_type: 'individu',
+          round: 'final',
+          group_name: pool.groupName.slice(0, 120),
+          forms_count: 1,
+          poomsae_1: 'Speed Kicking 60 Detik',
+          poomsae_2: undefined,
+          active_form: 1,
+          status: 'menunggu',
+          is_current: false,
+          operator_notes: `${pool.groupName} • Urutan #${orderIdx + 1} • Perebutan Medali`.slice(0, 300),
+          final_score: null,
+          scores: { form1_scores: {}, form2_scores: {}, speed_kick_scores: {} },
+          started_at: null,
+          completed_at: null,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      });
+    });
+
+    if (newMatches.length === 0) {
+      setAlertMessage(`Seluruh atlet pada kelas Speed Kicking "${cls.className}" sudah terjadwal sebelumnya.`);
+      return;
+    }
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} atlet (${cls.pools.length} pool) kelas Speed Kicking "${cls.className}" ke Lapangan ${targetArena}!`
+    );
+  };
+
+  // Schedule all currently filtered Speed Kicking classes & pools into an Arena
+  const handleScheduleAllSpeedKickClasses = (
+    classesToSchedule: SpeedKickBracketClass[],
+    targetArena: ArenaCode
+  ) => {
+    if (classesToSchedule.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Speed Kicking yang dapat dijadwalkan.');
+      return;
+    }
+
+    const existingSpeedKickIds = new Set(
+      matches
+        .filter((m) => m.category_type === 'speed_kick' && m.status !== 'dibatalkan')
+        .map((m) => m.athlete_id)
+    );
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+    const newMatches: Match[] = [];
+
+    classesToSchedule.forEach((cls) => {
+      cls.pools.forEach((pool) => {
+        pool.athletes.forEach((ath, orderIdx) => {
+          if (existingSpeedKickIds.has(ath.id)) return;
+          existingSpeedKickIds.add(ath.id);
+          currentNum++;
+          newMatches.push({
+            id: `match-sk-${Date.now()}-${newMatches.length}-${ath.id}`,
+            match_number: currentNum,
+            arena_code: targetArena,
+            athlete_id: ath.id,
+            athlete: ath,
+            category_name: (ath.category_name || `Speed Kicking • ${cls.className}`).slice(0, 160),
+            category_type: 'speed_kick',
+            level: ath.level ?? null,
+            participation_type: 'individu',
+            round: 'final',
+            group_name: pool.groupName.slice(0, 120),
+            forms_count: 1,
+            poomsae_1: 'Speed Kicking 60 Detik',
+            poomsae_2: undefined,
+            active_form: 1,
+            status: 'menunggu',
+            is_current: false,
+            operator_notes: `${pool.groupName} • Urutan #${orderIdx + 1} • Perebutan Medali`.slice(0, 300),
+            final_score: null,
+            scores: { form1_scores: {}, form2_scores: {}, speed_kick_scores: {} },
+            started_at: null,
+            completed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        });
+      });
+    });
+
+    if (newMatches.length === 0) {
+      setAlertMessage('Seluruh atlet Bagan Speed Kicking yang tampil sudah terjadwal sebelumnya.');
+      return;
+    }
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} partai dari ${classesToSchedule.length} kelas Bagan Speed Kicking ke Lapangan ${targetArena}!`
+    );
+  };
+
   // Filtered queries (Single Source of Truth via isSpeedKickEntry)
   const poomsaeAthleteCount = athletes.filter((a) => !isSpeedKickEntry(a)).length;
   const speedKickAthleteCount = athletes.filter((a) => isSpeedKickEntry(a)).length;
@@ -1488,6 +1791,36 @@ function AdminContent() {
     .map((gender) => ({
       gender,
       classes: filteredPemulaClasses.filter((c) => c.gender === gender),
+    }))
+    .filter((section) => section.classes.length > 0);
+
+  // Speed Kicking Brackets grouped by Gender & Kelompok Umur -> Pools of 3 or 4 (same concept as Pemula)
+  const speedKickClasses = groupSpeedKickAthletes(athletes, bracketDrawings, speedKickPoolSize);
+  const availableSpeedKickAges = Array.from(new Set(speedKickClasses.map((c) => c.ageGroup)));
+  const effectiveSpeedKickAgeFilter =
+    speedKickAgeFilter !== 'ALL' && availableSpeedKickAges.includes(speedKickAgeFilter)
+      ? speedKickAgeFilter
+      : 'ALL';
+  const filteredSpeedKickClasses = speedKickClasses.filter((cls) => {
+    if (speedKickGenderFilter !== 'ALL' && cls.gender !== speedKickGenderFilter) return false;
+    if (effectiveSpeedKickAgeFilter !== 'ALL' && cls.ageGroup !== effectiveSpeedKickAgeFilter) return false;
+    if (speedKickDrawFilter === 'DRAWN' && !cls.isDrawn) return false;
+    if (speedKickDrawFilter === 'UNDRAWN' && cls.isDrawn) return false;
+    return true;
+  });
+  const totalFilteredSpeedKickAthletes = filteredSpeedKickClasses.reduce(
+    (sum, cls) => sum + cls.athletes.length,
+    0
+  );
+  const totalFilteredSpeedKickPools = filteredSpeedKickClasses.reduce(
+    (sum, cls) => sum + cls.pools.length,
+    0
+  );
+  const drawnSpeedKickClassCount = filteredSpeedKickClasses.filter((c) => c.isDrawn).length;
+  const speedKickClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
+    .map((gender) => ({
+      gender,
+      classes: filteredSpeedKickClasses.filter((c) => c.gender === gender),
     }))
     .filter((section) => section.classes.length > 0);
 
@@ -3769,6 +4102,7 @@ function AdminContent() {
                                 m.status === 'selesai' &&
                                 (m.final_score ?? 0) > 0
                             ).length;
+                            const classProgress = evaluatePrestasiClassProgress(cls, matches, settings);
                             const drawnTimeLabel = cls.drawnAt
                               ? new Date(cls.drawnAt).toLocaleTimeString('id-ID', {
                                   hour: '2-digit',
@@ -3780,10 +4114,20 @@ function AdminContent() {
                             return (
                               <div
                                 key={cls.key}
-                                className={`rounded-xl border-2 border-slate-300 border-t-4 ${sectionTheme.cardTop} bg-white shadow-sm overflow-hidden flex flex-col`}
+                                className={`rounded-xl border-2 border-t-4 bg-white overflow-hidden flex flex-col transition-all ${
+                                  classProgress.isClassCompleted
+                                    ? 'border-emerald-500 border-t-emerald-600 ring-2 ring-emerald-200/90 shadow-md'
+                                    : `border-slate-300 ${sectionTheme.cardTop} shadow-sm`
+                                }`}
                               >
                                 {/* Class Header */}
-                                <div className="p-3.5 bg-slate-100/90 border-b-2 border-slate-200 space-y-2">
+                                <div
+                                  className={`p-3.5 border-b-2 space-y-2 ${
+                                    classProgress.isClassCompleted
+                                      ? 'bg-emerald-100/90 border-emerald-300'
+                                      : 'bg-slate-100/90 border-slate-200'
+                                  }`}
+                                >
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <Badge
@@ -3813,6 +4157,11 @@ function AdminContent() {
                                           ? `Sudah Drawing (#${cls.drawCount})`
                                           : 'Belum Drawing'}
                                       </Badge>
+                                      {classProgress.isClassCompleted && (
+                                        <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                          ✓ Selesai Dinilai ({classProgress.completedCount}/{classProgress.totalCount})
+                                        </Badge>
+                                      )}
                                     </div>
 
                                     <Badge
@@ -3838,9 +4187,16 @@ function AdminContent() {
                                         </span>
                                       )}
                                     </span>
-                                    <span className="font-bold text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded-md">
-                                      Terjadwal: {scheduledCount}/{cls.athletes.length}
-                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {classProgress.completedCount > 0 && !classProgress.isClassCompleted && (
+                                        <span className="font-black text-emerald-800 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-md">
+                                          Dinilai: {classProgress.completedCount}/{classProgress.totalCount}
+                                        </span>
+                                      )}
+                                      <span className="font-bold text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded-md">
+                                        Terjadwal: {scheduledCount}/{cls.athletes.length}
+                                      </span>
+                                    </div>
                                   </div>
 
                                   {cls.hasUndrawnAthletes && (
@@ -3852,59 +4208,88 @@ function AdminContent() {
 
                                 {/* Athlete Roster / Urutan Tampil */}
                                 <div className="p-3 bg-white flex-1">
-                                  <div className="rounded-lg border border-slate-300 overflow-hidden">
-                                    <div className="flex items-center justify-between px-3 py-1.5 bg-slate-200/80 border-b border-slate-300 text-[10px] font-black uppercase tracking-wide text-slate-700">
+                                  <div
+                                    className={`rounded-lg border overflow-hidden ${
+                                      classProgress.isClassCompleted
+                                        ? 'border-emerald-300'
+                                        : 'border-slate-300'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`flex items-center justify-between px-3 py-1.5 border-b text-[10px] font-black uppercase tracking-wide ${
+                                        classProgress.isClassCompleted
+                                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                          : 'bg-slate-200/80 border-slate-300 text-slate-700'
+                                      }`}
+                                    >
                                       <span>
                                         {cls.isDrawn
                                           ? 'Hasil Drawing — Urutan Tampil'
                                           : 'Daftar Peserta (Urutan Abjad — Belum Di-Drawing)'}
                                       </span>
-                                      <span>Status</span>
+                                      <span>Status / Skor</span>
                                     </div>
                                     <div className="max-h-60 overflow-y-auto divide-y divide-slate-200">
-                                      {cls.athletes.map((ath, idx) => (
-                                        <div
-                                          key={ath.id}
-                                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
-                                            isShufflingThis
-                                              ? 'bg-amber-50 animate-pulse'
-                                              : idx % 2 === 0
-                                                ? 'bg-white'
-                                                : 'bg-gray-100/90'
-                                          }`}
-                                        >
-                                          <div className="flex items-center gap-2.5 min-w-0">
-                                            {cls.isDrawn ? (
-                                              <span className="px-2 h-6 rounded-md bg-[#C8102E] text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
-                                                Tampil #{idx + 1}
-                                              </span>
-                                            ) : (
-                                              <span className="w-6 h-6 rounded-md bg-white border border-slate-300 text-[10px] font-black text-slate-700 flex items-center justify-center shrink-0 tabular-nums">
-                                                {idx + 1}
-                                              </span>
-                                            )}
-                                            <div className="min-w-0">
-                                              <div className="font-bold text-gray-900 truncate">
-                                                {ath.name}
-                                                {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
-                                              </div>
-                                              <div className="text-[10px] text-gray-600 truncate">
-                                                {ath.contingent || '-'} • {ath.dan_level || '-'}
-                                              </div>
-                                            </div>
-                                          </div>
-                                          <Badge
-                                            variant="outline"
-                                            className={`text-[9px] shrink-0 uppercase ${
-                                              ath.verification_status === 'terverifikasi'
-                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                                : 'border-amber-300 bg-amber-50 text-amber-800'
+                                      {cls.athletes.map((ath, idx) => {
+                                        const athProgress = classProgress.byAthleteId[ath.id];
+                                        return (
+                                          <div
+                                            key={ath.id}
+                                            className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                                              isShufflingThis
+                                                ? 'bg-amber-50 animate-pulse'
+                                                : athProgress?.isScored
+                                                  ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                  : athProgress?.isInProgress
+                                                    ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                    : idx % 2 === 0
+                                                      ? 'bg-white'
+                                                      : 'bg-gray-100/90'
                                             }`}
                                           >
-                                            {ath.verification_status}
-                                          </Badge>
-                                        </div>
-                                      ))}
+                                            <div className="flex items-center gap-2.5 min-w-0">
+                                              {athProgress?.isScored ? (
+                                                <span className="px-2 h-6 rounded-md bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                                                  {cls.isDrawn ? `✓ #${idx + 1}` : `✓ ${idx + 1}`}
+                                                </span>
+                                              ) : cls.isDrawn ? (
+                                                <span className="px-2 h-6 rounded-md bg-[#C8102E] text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                                                  Tampil #{idx + 1}
+                                                </span>
+                                              ) : (
+                                                <span className="w-6 h-6 rounded-md bg-white border border-slate-300 text-[10px] font-black text-slate-700 flex items-center justify-center shrink-0 tabular-nums">
+                                                  {idx + 1}
+                                                </span>
+                                              )}
+                                              <div className="min-w-0">
+                                                <div className="font-bold text-gray-900 truncate">
+                                                  {ath.name}
+                                                  {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                                </div>
+                                                <div className="text-[10px] text-gray-600 truncate">
+                                                  {ath.contingent || '-'} • {ath.dan_level || '-'}
+                                                </div>
+                                              </div>
+                                            </div>
+                                            {athProgress?.isScored ? (
+                                              <div className="flex items-center gap-1 shrink-0">
+                                                {athProgress.score !== null && (
+                                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-white text-emerald-900 border border-emerald-300 tabular-nums">
+                                                    {formatScore(athProgress.score)}
+                                                  </span>
+                                                )}
+                                                <Badge className="bg-emerald-600 text-white text-[9px] font-black uppercase">
+                                                  ✓ Selesai Dinilai
+                                                </Badge>
+                                              </div>
+                                            ) : athProgress?.isInProgress ? (
+                                              <Badge variant="outline" className="text-[9px] shrink-0 uppercase font-black border-amber-400 bg-amber-100 text-amber-900">
+                                                Sedang Dinilai
+                                              </Badge>
+                                            ) : null}
+                                          </div>
+                                        );
+                                      })}
                                     </div>
                                   </div>
                                 </div>
@@ -4351,18 +4736,35 @@ function AdminContent() {
                               );
                               const scheduledCount = scheduledByAthlete.size;
                               const isDrawingThis = drawingPemulaClassKey === cls.key;
+                              const poolStandings = cls.pools.map((pool) =>
+                                evaluatePemulaPoolStandings(pool, matches, settings)
+                              );
+                              const classScoredCount = poolStandings.reduce(
+                                (sum, s) => sum + s.completedCount,
+                                0
+                              );
+                              const isPemulaClassCompleted =
+                                cls.pools.length > 0 && poolStandings.every((s) => s.isPoolCompleted);
 
                               return (
                                 <div
                                   key={cls.key}
-                                  className={`rounded-xl border-2 bg-white shadow-sm overflow-hidden flex flex-col border-t-4 ${
-                                    cls.isDrawn
-                                      ? 'border-emerald-300 border-t-emerald-600'
-                                      : 'border-slate-300 border-t-amber-500'
+                                  className={`rounded-xl border-2 bg-white overflow-hidden flex flex-col border-t-4 transition-all ${
+                                    isPemulaClassCompleted
+                                      ? 'border-emerald-500 border-t-emerald-600 ring-2 ring-emerald-200/90 shadow-md'
+                                      : cls.isDrawn
+                                        ? 'border-emerald-300 border-t-emerald-600 shadow-sm'
+                                        : 'border-slate-300 border-t-amber-500 shadow-sm'
                                   }`}
                                 >
                                   {/* Class Header */}
-                                  <div className="px-4 py-3 bg-slate-100/90 border-b-2 border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                                  <div
+                                    className={`px-4 py-3 border-b-2 flex flex-wrap items-center justify-between gap-3 ${
+                                      isPemulaClassCompleted
+                                        ? 'bg-emerald-100/90 border-emerald-300'
+                                        : 'bg-slate-100/90 border-slate-200'
+                                    }`}
+                                  >
                                     <div className="space-y-1">
                                       <div className="flex flex-wrap items-center gap-2">
                                         <span className="font-black text-sm text-slate-900">
@@ -4383,6 +4785,15 @@ function AdminContent() {
                                             Belum Drawing (Urutan Abjad)
                                           </Badge>
                                         )}
+                                        {isPemulaClassCompleted ? (
+                                          <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                            ✓ Selesai Dinilai ({classScoredCount}/{cls.athletes.length})
+                                          </Badge>
+                                        ) : classScoredCount > 0 ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            Dinilai {classScoredCount}/{cls.athletes.length}
+                                          </Badge>
+                                        ) : null}
                                         {scheduledCount > 0 && (
                                           <Badge variant="outline" className="text-[10px] font-black bg-blue-50 text-blue-800 border-blue-300">
                                             {scheduledCount}/{cls.athletes.length} Terjadwal
@@ -4472,35 +4883,43 @@ function AdminContent() {
 
                                   {/* Pool Grid inside Class Card */}
                                   <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 bg-slate-50/50">
-                                    {cls.pools.map((pool) => {
+                                    {cls.pools.map((pool, poolIdx) => {
                                       const poolScheduledCount = pool.athletes.filter((a) =>
                                         scheduledByAthlete.has(a.id)
                                       ).length;
-                                      const poolStanding = evaluatePemulaPoolStandings(pool, matches, settings);
+                                      const poolStanding = poolStandings[poolIdx];
                                       return (
                                         <div
                                           key={pool.groupName}
-                                          className={`bg-white rounded-xl border-2 shadow-xs overflow-hidden flex flex-col ${
+                                          className={`bg-white rounded-xl border-2 overflow-hidden flex flex-col transition-all ${
                                             poolStanding.isPoolCompleted
-                                              ? 'border-amber-400'
-                                              : 'border-emerald-400'
+                                              ? 'border-emerald-500 ring-2 ring-emerald-200/90 shadow-md'
+                                              : 'border-emerald-400 shadow-xs'
                                           }`}
                                         >
                                           <div
                                             className={`px-3.5 py-2.5 border-b-2 flex items-center justify-between gap-2 ${
                                               poolStanding.isPoolCompleted
-                                                ? 'bg-amber-50/90 border-amber-200'
+                                                ? 'bg-emerald-600 text-white border-emerald-700'
                                                 : 'bg-emerald-100/80 border-emerald-200'
                                             }`}
                                           >
                                             <div className="min-w-0">
-                                              <div className="font-black text-xs text-emerald-950 truncate">
+                                              <div
+                                                className={`font-black text-xs truncate ${
+                                                  poolStanding.isPoolCompleted ? 'text-white' : 'text-emerald-950'
+                                                }`}
+                                              >
                                                 {pool.poolCode} • {cls.ageGroup}
                                               </div>
-                                              <div className="text-[10px] font-semibold text-emerald-800">
+                                              <div
+                                                className={`text-[10px] font-semibold ${
+                                                  poolStanding.isPoolCompleted ? 'text-emerald-50' : 'text-emerald-800'
+                                                }`}
+                                              >
                                                 {poolStanding.isPoolCompleted ? (
-                                                  <span className="text-amber-900 font-black">
-                                                    ✓ Penilaian Selesai ({poolStanding.completedCount}/{poolStanding.totalCount})
+                                                  <span className="font-black">
+                                                    ✓ Selesai Dinilai ({poolStanding.completedCount}/{poolStanding.totalCount})
                                                   </span>
                                                 ) : (
                                                   <span>
@@ -4511,8 +4930,8 @@ function AdminContent() {
                                             </div>
                                             <div className="flex items-center gap-1.5 shrink-0">
                                               {poolStanding.isPoolCompleted ? (
-                                                <Badge variant="outline" className="text-[10px] font-black bg-amber-100 text-amber-950 border-amber-300">
-                                                  Hasil Juara
+                                                <Badge className="text-[10px] font-black bg-white text-emerald-800 border-0 shadow-xs">
+                                                  ✓ Hasil Juara
                                                 </Badge>
                                               ) : poolScheduledCount === pool.athletes.length ? (
                                                 <Badge variant="outline" className="text-[10px] font-black bg-white text-emerald-800 border-emerald-300">
@@ -4541,19 +4960,27 @@ function AdminContent() {
                                               return (
                                                 <div
                                                   key={ath.id}
-                                                  className={`flex items-center justify-between gap-2 px-3 py-2 ${
-                                                    aIdx % 2 === 0 ? 'bg-white' : 'bg-gray-100/90'
+                                                  className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                                                    standing?.isScored
+                                                      ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                      : standing?.isInProgress
+                                                        ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                        : aIdx % 2 === 0
+                                                          ? 'bg-white'
+                                                          : 'bg-gray-100/90'
                                                   }`}
                                                 >
                                                   <div className="flex items-center gap-2 min-w-0 pr-1">
                                                     <span
                                                       className={`w-6 h-6 rounded-md border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
-                                                        cls.isDrawn
+                                                        standing?.isScored
                                                           ? 'bg-emerald-600 text-white border-emerald-700'
-                                                          : 'bg-white text-gray-700 border-gray-300'
+                                                          : cls.isDrawn
+                                                            ? 'bg-slate-800 text-white border-slate-900'
+                                                            : 'bg-white text-gray-700 border-gray-300'
                                                       }`}
                                                     >
-                                                      {aIdx + 1}
+                                                      {standing?.isScored ? '✓' : aIdx + 1}
                                                     </span>
                                                     <div className="min-w-0">
                                                       <div className="font-bold text-gray-900 truncate">
@@ -4571,7 +4998,7 @@ function AdminContent() {
                                                     {poolStanding.isPoolCompleted && standing?.medalInfo && standing.juaraLabel ? (
                                                       <>
                                                         {standing.score !== null && (
-                                                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-300 tabular-nums">
+                                                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-white text-emerald-900 border border-emerald-300 tabular-nums">
                                                             {formatScore(standing.score)}
                                                           </span>
                                                         )}
@@ -4580,11 +5007,11 @@ function AdminContent() {
                                                         </span>
                                                       </>
                                                     ) : standing?.isScored && standing.score !== null ? (
-                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
-                                                        Skor {formatScore(standing.score)}
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-600 text-white tabular-nums">
+                                                        ✓ {formatScore(standing.score)}
                                                       </span>
                                                     ) : standing?.isInProgress ? (
-                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300">
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                                                         Sedang Dinilai
                                                       </span>
                                                     ) : scheduledMatch ? (
@@ -4680,6 +5107,646 @@ function AdminContent() {
                   >
                     <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isResettingPemulaDrawing ? 'animate-spin' : ''}`} />
                     {isResettingPemulaDrawing ? 'Mereset Drawing...' : 'Ya, Batalkan Drawing'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 5C: BAGAN SPEED KICKING (KONSEP POOL SEPERTI PEMULA) */}
+        {/* ============================================================ */}
+        {activeTab === 'speedkick' && (
+          <div className="space-y-6">
+            <Card className="border-t-4 border-t-amber-500">
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Zap className="w-5 h-5 text-amber-600" />
+                      Bagan Speed Kicking
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Atlet Speed Kicking dikelompokkan berdasarkan <strong>Jenis Kelamin (Gender)</strong> dan <strong>Kelompok Umur</strong>, lalu dibagi otomatis ke dalam <strong>Pool ({speedKickPoolSize} atlet per pool)</strong> seperti konsep Poomsae Pemula. Informasi juara muncul otomatis setelah penilaian seluruh atlet dalam 1 pool selesai.
+                    </CardDescription>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="bg-amber-50 border-amber-300 text-amber-900 text-xs font-black px-2.5 py-1">
+                      {filteredSpeedKickClasses.length} Kelas • {totalFilteredSpeedKickPools} Pool • {totalFilteredSpeedKickAthletes} Atlet • {drawnSpeedKickClassCount} Sudah Drawing
+                    </Badge>
+
+                    {/* Ukuran Pool Selector */}
+                    <div className="flex items-center gap-1 bg-slate-100 border border-slate-300 rounded-lg p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setSpeedKickPoolSize(3)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                          speedKickPoolSize === 3
+                            ? 'bg-amber-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        3 Atlet / Pool
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSpeedKickPoolSize(4)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                          speedKickPoolSize === 4
+                            ? 'bg-amber-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        4 Atlet / Pool
+                      </button>
+                    </div>
+
+                    {filteredSpeedKickClasses.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isDrawingAllSpeedKick || drawingSpeedKickClassKey !== null || isResettingSpeedKickDrawing}
+                        onClick={() => void handleDrawAllSpeedKickClasses(filteredSpeedKickClasses)}
+                        className="h-8 px-3 text-xs font-black bg-amber-600 hover:bg-amber-700 text-white"
+                      >
+                        <Shuffle className={`w-3.5 h-3.5 mr-1.5 ${isDrawingAllSpeedKick ? 'animate-spin' : ''}`} />
+                        {isDrawingAllSpeedKick ? 'Mengundi Semua...' : 'Proses Drawing Semua'}
+                      </Button>
+                    )}
+
+                    {drawnSpeedKickClassCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isDrawingAllSpeedKick || drawingSpeedKickClassKey !== null || isResettingSpeedKickDrawing}
+                        onClick={() =>
+                          setResetSpeedKickDrawingTarget({
+                            mode: 'all',
+                            classes: filteredSpeedKickClasses.filter((c) => c.isDrawn),
+                          })
+                        }
+                        className="h-8 px-3 text-xs font-bold border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                        Reset Drawing Semua ({drawnSpeedKickClassCount})
+                      </Button>
+                    )}
+
+                    {filteredSpeedKickClasses.length > 0 && (
+                      <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-1">
+                        <span className="text-[11px] font-bold text-gray-600">Jadwalkan Semua ke:</span>
+                        {activeArenas.map((ar) => (
+                          <Button
+                            key={ar}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleScheduleAllSpeedKickClasses(filteredSpeedKickClasses, ar)}
+                            className="h-7 px-2 text-[11px] font-bold bg-white border-amber-300 text-amber-900 hover:bg-amber-50"
+                          >
+                            Lap {ar}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="space-y-5">
+                {/* Filter Bar: Gender, Kelompok Umur, Status Drawing */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      1. Jenis Kelamin (Gender)
+                    </label>
+                    <select
+                      value={speedKickGenderFilter}
+                      onChange={(e) => setSpeedKickGenderFilter(e.target.value as 'ALL' | 'Putra' | 'Putri' | 'Campuran')}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Gender</option>
+                      <option value="Putra">Putra</option>
+                      <option value="Putri">Putri</option>
+                      <option value="Campuran">Campuran</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      2. Kelompok Umur
+                    </label>
+                    <select
+                      value={effectiveSpeedKickAgeFilter}
+                      onChange={(e) => setSpeedKickAgeFilter(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Kelompok Umur ({availableSpeedKickAges.length})</option>
+                      {availableSpeedKickAges.map((age) => (
+                        <option key={age} value={age}>
+                          {age}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      3. Status Drawing
+                    </label>
+                    <select
+                      value={speedKickDrawFilter}
+                      onChange={(e) => setSpeedKickDrawFilter(e.target.value as 'ALL' | 'DRAWN' | 'UNDRAWN')}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Status Drawing</option>
+                      <option value="DRAWN">Sudah Drawing</option>
+                      <option value="UNDRAWN">Belum Drawing</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(speedKickGenderFilter !== 'ALL' || effectiveSpeedKickAgeFilter !== 'ALL' || speedKickDrawFilter !== 'ALL') && (
+                  <div className="flex items-center justify-between text-xs bg-amber-50 border border-amber-200 text-amber-900 px-3 py-2 rounded-xl">
+                    <span>
+                      Menampilkan <strong>{filteredSpeedKickClasses.length}</strong> kelas ({totalFilteredSpeedKickPools} pool • {totalFilteredSpeedKickAthletes} atlet) sesuai filter aktif.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeedKickGenderFilter('ALL');
+                        setSpeedKickAgeFilter('ALL');
+                        setSpeedKickDrawFilter('ALL');
+                      }}
+                      className="font-bold text-amber-700 hover:underline cursor-pointer"
+                    >
+                      Reset Filter
+                    </button>
+                  </div>
+                )}
+
+                {/* Grouped Speed Kicking Bracket Cards by Gender -> Kelompok Umur -> Pool Boxes */}
+                {speedKickClasses.length === 0 ? (
+                  <div className="p-10 text-center rounded-2xl border-2 border-dashed border-gray-300 bg-gray-50 space-y-3">
+                    <Zap className="w-10 h-10 text-amber-500 mx-auto" />
+                    <div>
+                      <div className="text-sm font-black text-gray-800">
+                        Belum Ada Atlet Speed Kicking
+                      </div>
+                      <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
+                        Tambahkan atlet cabang <strong>Speed Kicking</strong> pada menu Pendaftaran Atlet atau import Excel di Verifikasi Atlet agar otomatis dikelompokkan menjadi Pool di sini.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <Link href="/admin?tab=pendaftaran">
+                        <Button type="button" size="sm" className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white">
+                          <UserPlus className="w-3.5 h-3.5 mr-1.5" /> Buka Pendaftaran Atlet
+                        </Button>
+                      </Link>
+                      <Link href="/admin?tab=verifikasi">
+                        <Button type="button" size="sm" variant="outline" className="text-xs font-bold bg-white">
+                          <Shield className="w-3.5 h-3.5 mr-1.5" /> Buka Verifikasi Atlet
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                ) : filteredSpeedKickClasses.length === 0 ? (
+                  <div className="p-8 text-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 text-xs text-gray-500">
+                    Tidak ada kelas Bagan Speed Kicking yang sesuai dengan kombinasi filter Gender / Kelompok Umur / Status Drawing.
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {speedKickClassesByGender.map((section) => {
+                      const sectionTotalAthletes = section.classes.reduce((sum, c) => sum + c.athletes.length, 0);
+                      const sectionTotalPools = section.classes.reduce((sum, c) => sum + c.pools.length, 0);
+                      const sectionDrawnCount = section.classes.filter((c) => c.isDrawn).length;
+                      const genderWrapper =
+                        section.gender === 'Putra'
+                          ? 'border-blue-300 bg-blue-50/40'
+                          : section.gender === 'Putri'
+                            ? 'border-pink-300 bg-pink-50/40'
+                            : 'border-violet-300 bg-violet-50/40';
+                      const genderHeaderBg =
+                        section.gender === 'Putra'
+                          ? 'bg-blue-100/90 border-blue-200 text-blue-950'
+                          : section.gender === 'Putri'
+                            ? 'bg-pink-100/90 border-pink-200 text-pink-950'
+                            : 'bg-violet-100/90 border-violet-200 text-violet-950';
+                      const genderAccent =
+                        section.gender === 'Putra'
+                          ? 'bg-blue-600 text-white'
+                          : section.gender === 'Putri'
+                            ? 'bg-pink-600 text-white'
+                            : 'bg-violet-600 text-white';
+
+                      return (
+                        <section
+                          key={section.gender}
+                          className={`rounded-2xl border-2 ${genderWrapper} shadow-sm overflow-hidden`}
+                        >
+                          {/* Gender Cluster Header */}
+                          <div className={`px-4 py-3 border-b-2 ${genderHeaderBg} flex flex-wrap items-center justify-between gap-2`}>
+                            <div className="flex items-center gap-2.5">
+                              <span className={`px-3 py-1 rounded-lg text-xs font-black tracking-wide uppercase shadow-xs ${genderAccent}`}>
+                                Cluster {section.gender}
+                              </span>
+                              <span className="text-xs font-extrabold">
+                                {section.classes.length} Kelompok Umur • {sectionTotalPools} Pool • {sectionTotalAthletes} Atlet Speed Kicking
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-bold bg-white/90 border border-gray-300 text-gray-800 px-2.5 py-1 rounded-lg">
+                              {sectionDrawnCount} / {section.classes.length} Kelas Sudah Drawing
+                            </span>
+                          </div>
+
+                          {/* Kelompok Umur Class Cards inside Gender Cluster */}
+                          <div className="p-4 space-y-5">
+                            {section.classes.map((cls) => {
+                              const arenaChoice = selectedSpeedKickArena[cls.key] || activeArenas[0] || 'A';
+                              const classSpeedKickMatches = matches.filter(
+                                (m) =>
+                                  m.category_type === 'speed_kick' &&
+                                  m.status !== 'dibatalkan' &&
+                                  cls.athletes.some((a) => a.id === m.athlete_id)
+                              );
+                              const scheduledByAthlete = new Map(
+                                classSpeedKickMatches.map((m) => [m.athlete_id, m])
+                              );
+                              const scheduledCount = scheduledByAthlete.size;
+                              const isDrawingThis = drawingSpeedKickClassKey === cls.key;
+                              const poolStandings = cls.pools.map((pool) =>
+                                evaluateSpeedKickPoolStandings(pool, matches, settings)
+                              );
+                              const classScoredCount = poolStandings.reduce(
+                                (sum, s) => sum + s.completedCount,
+                                0
+                              );
+                              const isSpeedKickClassCompleted =
+                                cls.pools.length > 0 && poolStandings.every((s) => s.isPoolCompleted);
+
+                              return (
+                                <div
+                                  key={cls.key}
+                                  className={`rounded-xl border-2 bg-white overflow-hidden flex flex-col border-t-4 transition-all ${
+                                    isSpeedKickClassCompleted
+                                      ? 'border-emerald-500 border-t-emerald-600 ring-2 ring-emerald-200/90 shadow-md'
+                                      : cls.isDrawn
+                                        ? 'border-amber-400 border-t-amber-600 shadow-sm'
+                                        : 'border-slate-300 border-t-amber-500 shadow-sm'
+                                  }`}
+                                >
+                                  {/* Class Header */}
+                                  <div
+                                    className={`px-4 py-3 border-b-2 flex flex-wrap items-center justify-between gap-3 ${
+                                      isSpeedKickClassCompleted
+                                        ? 'bg-emerald-100/90 border-emerald-300'
+                                        : 'bg-slate-100/90 border-slate-200'
+                                    }`}
+                                  >
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-black text-sm text-slate-900">
+                                          {cls.ageGroup}
+                                        </span>
+                                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-950 border border-amber-300">
+                                          {cls.gender} • Speed Kicking
+                                        </span>
+                                        <Badge variant="outline" className="text-[10px] font-black bg-white border-slate-300 text-slate-800">
+                                          {cls.pools.length} Pool • {cls.athletes.length} Atlet
+                                        </Badge>
+                                        {cls.isDrawn ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            ✓ Sudah Drawing (#{cls.drawCount})
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-amber-50 text-amber-800 border-amber-300">
+                                            Belum Drawing (Urutan Abjad)
+                                          </Badge>
+                                        )}
+                                        {isSpeedKickClassCompleted ? (
+                                          <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                            ✓ Selesai Dinilai ({classScoredCount}/{cls.athletes.length})
+                                          </Badge>
+                                        ) : classScoredCount > 0 ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            Dinilai {classScoredCount}/{cls.athletes.length}
+                                          </Badge>
+                                        ) : null}
+                                        {scheduledCount > 0 && (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-blue-50 text-blue-800 border-blue-300">
+                                            {scheduledCount}/{cls.athletes.length} Terjadwal
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      {cls.isDrawn && cls.drawnAt && (
+                                        <div className="text-[10px] text-slate-600 font-medium">
+                                          Diundi pada {new Date(cls.drawnAt).toLocaleString('id-ID')}
+                                          {cls.drawnBy ? ` oleh ${cls.drawnBy}` : ''}
+                                          {cls.hasUndrawnAthletes ? ' • Ada atlet baru belum masuk undian!' : ''}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {/* Per-Class Controls */}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={isDrawingThis || isDrawingAllSpeedKick || isResettingSpeedKickDrawing}
+                                        onClick={() => void handleDrawSpeedKickClass(cls)}
+                                        className={`h-8 px-3 text-xs font-black ${
+                                          cls.isDrawn
+                                            ? 'bg-slate-800 hover:bg-slate-900 text-white'
+                                            : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                        }`}
+                                      >
+                                        <Shuffle className={`w-3.5 h-3.5 mr-1.5 ${isDrawingThis ? 'animate-spin' : ''}`} />
+                                        {isDrawingThis
+                                          ? 'Mengundi...'
+                                          : cls.isDrawn
+                                            ? 'Drawing Ulang'
+                                            : 'Proses Drawing'}
+                                      </Button>
+
+                                      {cls.isDrawn && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={isDrawingThis || isDrawingAllSpeedKick || isResettingSpeedKickDrawing}
+                                          onClick={() =>
+                                            setResetSpeedKickDrawingTarget({
+                                              mode: 'single',
+                                              cls,
+                                              scheduledCount,
+                                            })
+                                          }
+                                          className="h-8 px-2.5 text-xs font-bold border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                                          Reset Drawing
+                                        </Button>
+                                      )}
+
+                                      <div className="flex items-center gap-1.5 pl-1 border-l border-slate-300">
+                                        <select
+                                          value={arenaChoice}
+                                          onChange={(e) =>
+                                            setSelectedSpeedKickArena((prev) => ({
+                                              ...prev,
+                                              [cls.key]: e.target.value as ArenaCode,
+                                            }))
+                                          }
+                                          className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-800"
+                                        >
+                                          {activeArenas.map((ar) => (
+                                            <option key={ar} value={ar}>
+                                              Lap {ar}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => handleScheduleSpeedKickClass(cls, arenaChoice)}
+                                          className="h-8 px-3 text-xs font-black bg-white border-amber-400 text-amber-900 hover:bg-amber-50"
+                                        >
+                                          <Calendar className="w-3.5 h-3.5 mr-1" />
+                                          Jadwalkan Kelas
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Pool Grid inside Class Card */}
+                                  <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 bg-slate-50/50">
+                                    {cls.pools.map((pool, poolIdx) => {
+                                      const poolScheduledCount = pool.athletes.filter((a) =>
+                                        scheduledByAthlete.has(a.id)
+                                      ).length;
+                                      const poolStanding = poolStandings[poolIdx];
+                                      return (
+                                        <div
+                                          key={pool.groupName}
+                                          className={`bg-white rounded-xl border-2 overflow-hidden flex flex-col transition-all ${
+                                            poolStanding.isPoolCompleted
+                                              ? 'border-emerald-500 ring-2 ring-emerald-200/90 shadow-md'
+                                              : 'border-amber-400 shadow-xs'
+                                          }`}
+                                        >
+                                          <div
+                                            className={`px-3.5 py-2.5 border-b-2 flex items-center justify-between gap-2 ${
+                                              poolStanding.isPoolCompleted
+                                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                                : 'bg-amber-100/80 border-amber-200'
+                                            }`}
+                                          >
+                                            <div className="min-w-0">
+                                              <div
+                                                className={`font-black text-xs truncate ${
+                                                  poolStanding.isPoolCompleted ? 'text-white' : 'text-amber-950'
+                                                }`}
+                                              >
+                                                {pool.poolCode} • {cls.ageGroup}
+                                              </div>
+                                              <div
+                                                className={`text-[10px] font-semibold ${
+                                                  poolStanding.isPoolCompleted ? 'text-emerald-50' : 'text-amber-900'
+                                                }`}
+                                              >
+                                                {poolStanding.isPoolCompleted ? (
+                                                  <span className="font-black">
+                                                    ✓ Selesai Dinilai ({poolStanding.completedCount}/{poolStanding.totalCount})
+                                                  </span>
+                                                ) : (
+                                                  <span>
+                                                    {cls.gender} • Dinilai {poolStanding.completedCount}/{poolStanding.totalCount}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              {poolStanding.isPoolCompleted ? (
+                                                <Badge className="text-[10px] font-black bg-white text-emerald-800 border-0 shadow-xs">
+                                                  ✓ Hasil Juara
+                                                </Badge>
+                                              ) : poolScheduledCount === pool.athletes.length ? (
+                                                <Badge variant="outline" className="text-[10px] font-black bg-white text-amber-900 border-amber-300">
+                                                  ✓ Terjadwal
+                                                </Badge>
+                                              ) : (
+                                                <Button
+                                                  type="button"
+                                                  size="sm"
+                                                  variant="outline"
+                                                  onClick={() =>
+                                                    handleScheduleSingleSpeedKickPool(cls, pool, arenaChoice)
+                                                  }
+                                                  className="h-6 px-2 text-[10px] font-black bg-white text-amber-900 border-amber-300 hover:bg-amber-50"
+                                                >
+                                                  + Lap {arenaChoice}
+                                                </Button>
+                                              )}
+                                            </div>
+                                          </div>
+
+                                          <div className="divide-y divide-gray-200 text-xs flex-1">
+                                            {pool.athletes.map((ath, aIdx) => {
+                                              const standing = poolStanding.byAthleteId[ath.id];
+                                              const scheduledMatch = scheduledByAthlete.get(ath.id);
+                                              return (
+                                                <div
+                                                  key={ath.id}
+                                                  className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                                                    standing?.isScored
+                                                      ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                      : standing?.isInProgress
+                                                        ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                        : aIdx % 2 === 0
+                                                          ? 'bg-white'
+                                                          : 'bg-gray-100/90'
+                                                  }`}
+                                                >
+                                                  <div className="flex items-center gap-2 min-w-0 pr-1">
+                                                    <span
+                                                      className={`w-6 h-6 rounded-md border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                                        standing?.isScored
+                                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                                          : cls.isDrawn
+                                                            ? 'bg-slate-800 text-white border-slate-900'
+                                                            : 'bg-white text-gray-700 border-gray-300'
+                                                      }`}
+                                                    >
+                                                      {standing?.isScored ? '✓' : aIdx + 1}
+                                                    </span>
+                                                    <div className="min-w-0">
+                                                      <div className="font-bold text-gray-900 truncate">
+                                                        {ath.name}
+                                                      </div>
+                                                      <div className="text-[10px] text-gray-600 truncate">
+                                                        {ath.contingent}
+                                                        {ath.dan_level ? ` • ${ath.dan_level}` : ''}
+                                                      </div>
+                                                    </div>
+                                                  </div>
+
+                                                  <div className="flex items-center gap-1 shrink-0">
+                                                    {poolStanding.isPoolCompleted && standing?.medalInfo && standing.juaraLabel ? (
+                                                      <>
+                                                        {standing.score !== null && (
+                                                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-white text-emerald-900 border border-emerald-300 tabular-nums">
+                                                            {standing.score.toFixed(1)} pts
+                                                          </span>
+                                                        )}
+                                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded border whitespace-nowrap ${standing.medalInfo.color}`}>
+                                                          {standing.juaraLabel} • {standing.medalInfo.medal}
+                                                        </span>
+                                                      </>
+                                                    ) : standing?.isScored && standing.score !== null ? (
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-600 text-white tabular-nums">
+                                                        ✓ {standing.score.toFixed(1)} pts
+                                                      </span>
+                                                    ) : standing?.isInProgress ? (
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                                        Sedang Dinilai
+                                                      </span>
+                                                    ) : scheduledMatch ? (
+                                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                                                        Lap {scheduledMatch.arena_code}
+                                                      </span>
+                                                    ) : (
+                                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-100 text-gray-500 border border-gray-200">
+                                                        Menunggu
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Confirmation Dialog: Reset / Batalkan Drawing Speed Kicking */}
+            <Dialog
+              open={resetSpeedKickDrawingTarget !== null}
+              onOpenChange={(open) => {
+                if (!open && !isResettingSpeedKickDrawing) setResetSpeedKickDrawingTarget(null);
+              }}
+            >
+              <DialogContent className="max-w-md">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-rose-700">
+                    <RotateCcw className="w-5 h-5" />
+                    Batalkan Drawing Bagan Speed Kicking?
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-gray-600 pt-1">
+                    {resetSpeedKickDrawingTarget?.mode === 'single' ? (
+                      <>
+                        Hasil drawing &amp; susunan pool pada kelas Speed Kicking{' '}
+                        <strong className="text-gray-900">{resetSpeedKickDrawingTarget.cls.className}</strong> akan
+                        dihapus. Urutan atlet akan dikembalikan ke urutan abjad (<em>Belum Drawing</em>).
+                      </>
+                    ) : resetSpeedKickDrawingTarget?.mode === 'all' ? (
+                      <>
+                        Hasil drawing untuk{' '}
+                        <strong className="text-gray-900">
+                          {resetSpeedKickDrawingTarget.classes.length} kelas Bagan Speed Kicking
+                        </strong>{' '}
+                        yang sedang tampil akan dihapus sekaligus dan dikembalikan ke urutan abjad (
+                        <em>Belum Drawing</em>).
+                      </>
+                    ) : null}
+                  </DialogDescription>
+                </DialogHeader>
+
+                {resetSpeedKickDrawingTarget?.mode === 'single' &&
+                  resetSpeedKickDrawingTarget.scheduledCount > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Saat ini sudah ada <strong>{resetSpeedKickDrawingTarget.scheduledCount} partai</strong> terjadwal
+                        pada kelas ini. Membatalkan drawing hanya mereset susunan pool &amp; urutan tampil (partai yang
+                        sudah masuk jadwal lapangan tidak ikut terhapus).
+                      </span>
+                    </div>
+                  )}
+
+                <DialogFooter className="gap-2 sm:gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isResettingSpeedKickDrawing}
+                    onClick={() => setResetSpeedKickDrawingTarget(null)}
+                    className="text-xs font-bold"
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isResettingSpeedKickDrawing}
+                    onClick={() => void handleConfirmResetSpeedKickDrawing()}
+                    className="text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isResettingSpeedKickDrawing ? 'animate-spin' : ''}`} />
+                    {isResettingSpeedKickDrawing ? 'Mereset Drawing...' : 'Ya, Batalkan Drawing'}
                   </Button>
                 </DialogFooter>
               </DialogContent>

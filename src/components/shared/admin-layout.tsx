@@ -24,6 +24,7 @@ import {
   X,
   UserPlus,
   Users,
+  Zap,
 } from 'lucide-react';
 import { clearAllSessions } from '@/lib/session';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
@@ -42,6 +43,7 @@ const adminMenuItems: MenuItem[] = [
   { href: '/admin?tab=wasit', label: 'Database Wasit & User', icon: Database },
   { href: '/admin?tab=bracket', label: 'Bagan Prestasi & Cut-Off', icon: GitBranch },
   { href: '/admin?tab=pemula', label: 'Bagan Pemula', icon: Users },
+  { href: '/admin?tab=speedkick', label: 'Bagan Speed Kicking', icon: Zap },
   { href: '/admin?tab=rekap', label: 'Rekap & Ekspor', icon: BarChart3 },
   { href: '/media', label: 'Layar Proyektor Media', icon: Monitor },
   { href: '/monitor', label: 'Klasemen Publik', icon: Trophy },

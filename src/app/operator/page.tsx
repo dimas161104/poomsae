@@ -34,9 +34,11 @@ import {
   groupSpeedKickAthletes,
   getPoomsaeStyle,
   evaluatePemulaPoolStandings,
+  evaluateSpeedKickPoolStandings,
+  evaluatePrestasiClassProgress,
   getMatchJudgeScoreBreakdown,
   type PrestasiBracketClass,
-  type SpeedKickBracketClass,
+  type SpeedKickPoolGroup,
 } from '@/lib/bracket-logic';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 import { formatScore, getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
@@ -358,25 +360,25 @@ export default function OperatorPage() {
     }
   };
 
-  // Execute a Speed Kicking Bracket Class onto selectedArena
-  const handleExecuteSpeedKickClass = (cls: SpeedKickBracketClass, activateFirst: boolean) => {
-    const classLabel = cls.className.slice(0, 120);
+  // Execute a Speed Kicking Pool onto selectedArena
+  const handleExecuteSpeedKickPool = (pool: SpeedKickPoolGroup, activateFirst: boolean) => {
+    const groupLabel = pool.groupName.slice(0, 120);
     const existingByAthlete = new Map<string, Match>();
     matches
-      .filter((m) => m.category_type === 'speed_kick' && m.group_name === classLabel)
+      .filter((m) => m.category_type === 'speed_kick' && m.group_name === groupLabel)
       .forEach((m) => existingByAthlete.set(m.athlete_id, m));
 
     let nextNum = getNextMatchNumber(selectedArena);
     const newMatches: Match[] = [];
 
-    cls.athletes.forEach((ath, idx) => {
+    pool.athletes.forEach((ath, idx) => {
       if (existingByAthlete.has(ath.id)) return;
       nextNum++;
       newMatches.push(
         buildMatchForAthlete(ath, selectedArena, nextNum, {
           round: 'final',
-          groupName: classLabel,
-          notes: `Bagan ${cls.className}`,
+          groupName: groupLabel,
+          notes: `${pool.groupName} - Perebutan Medali`,
           indexOffset: idx,
         })
       );
@@ -388,19 +390,19 @@ export default function OperatorPage() {
 
     const firstTarget =
       newMatches[0] ||
-      cls.athletes
+      pool.athletes
         .map((a) => existingByAthlete.get(a.id))
         .find((m) => m && m.status !== 'selesai' && m.status !== 'dibatalkan');
 
     if (activateFirst && firstTarget) {
       dbService.setActiveMatch(firstTarget.id, selectedArena);
       setAlertMsg(
-        `Bagan "${cls.className}" dieksekusi di Lapangan ${selectedArena}. Atlet "${firstTarget.athlete?.name}" otomatis tampil di Console Wasit!`
+        `Pool "${pool.groupName}" dieksekusi di Lapangan ${selectedArena}. Atlet "${firstTarget.athlete?.name}" otomatis tampil di Console Wasit!`
       );
     } else if (newMatches.length > 0) {
-      setAlertMsg(`Bagan "${cls.className}" (${newMatches.length} atlet) ditambahkan ke Lapangan ${selectedArena}.`);
+      setAlertMsg(`Pool "${pool.groupName}" (${newMatches.length} atlet) ditambahkan ke Lapangan ${selectedArena}.`);
     } else {
-      setAlertMsg(`Seluruh atlet pada "${cls.className}" sudah ada di Lapangan ${selectedArena}.`);
+      setAlertMsg(`Seluruh atlet pada "${pool.groupName}" sudah ada di Lapangan ${selectedArena}.`);
     }
   };
 
@@ -496,7 +498,14 @@ export default function OperatorPage() {
       classes: pemulaClasses.filter((c) => c.gender === gender),
     }))
     .filter((section) => section.classes.length > 0);
-  const speedKickClasses = groupSpeedKickAthletes(athletes);
+  const speedKickClasses = groupSpeedKickAthletes(athletes, bracketDrawings);
+  const speedKickPools = speedKickClasses.flatMap((c) => c.pools);
+  const speedKickClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
+    .map((gender) => ({
+      gender,
+      classes: speedKickClasses.filter((c) => c.gender === gender),
+    }))
+    .filter((section) => section.classes.length > 0);
 
   const filteredDirectAthletes = athletes.filter((a) => {
     if (a.verification_status === 'ditolak') return false;
@@ -737,7 +746,7 @@ export default function OperatorPage() {
                       : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                   }`}
                 >
-                  <Zap className="w-3.5 h-3.5" /> Speed Kicking ({speedKickClasses.length})
+                  <Zap className="w-3.5 h-3.5" /> Pool Speed Kicking ({speedKickPools.length})
                 </button>
                 <button
                   type="button"
@@ -910,13 +919,24 @@ export default function OperatorPage() {
                                   m.status === 'selesai' &&
                                   (m.final_score ?? 0) > 0
                               ).length;
+                              const classProgress = evaluatePrestasiClassProgress(cls, allMatches, settings);
 
                               return (
                                 <div
                                   key={cls.key}
-                                  className={`rounded-xl border-2 border-slate-300 border-t-4 ${sectionTheme.cardTop} bg-white shadow-sm overflow-hidden flex flex-col`}
+                                  className={`rounded-xl border-2 border-t-4 bg-white overflow-hidden flex flex-col transition-all ${
+                                    classProgress.isClassCompleted
+                                      ? 'border-emerald-500 border-t-emerald-600 ring-2 ring-emerald-200/90 shadow-md'
+                                      : `border-slate-300 ${sectionTheme.cardTop} shadow-sm`
+                                  }`}
                                 >
-                                  <div className="p-3 bg-slate-100/90 border-b-2 border-slate-200 space-y-1.5">
+                                  <div
+                                    className={`p-3 border-b-2 space-y-1.5 ${
+                                      classProgress.isClassCompleted
+                                        ? 'bg-emerald-100/90 border-emerald-300'
+                                        : 'bg-slate-100/90 border-slate-200'
+                                    }`}
+                                  >
                                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                                       <div className="flex flex-wrap items-center gap-1">
                                         <Badge
@@ -944,6 +964,11 @@ export default function OperatorPage() {
                                         >
                                           {cls.isDrawn ? 'Urutan Tampil' : 'Belum Drawing'}
                                         </Badge>
+                                        {classProgress.isClassCompleted && (
+                                          <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                            ✓ Selesai Dinilai
+                                          </Badge>
+                                        )}
                                       </div>
                                       <Badge
                                         variant="outline"
@@ -960,33 +985,52 @@ export default function OperatorPage() {
                                     </div>
                                     <div className="flex items-center justify-between text-[11px] text-gray-600">
                                       <span className="font-extrabold text-gray-900 truncate">{cls.className}</span>
-                                      <span className="shrink-0 ml-2 font-bold text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded-md">
-                                        Lap {selectedArena}: {scheduledInArena}/{cls.athletes.length}
-                                      </span>
+                                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                        {classProgress.completedCount > 0 && (
+                                          <span className="font-black text-emerald-800 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-md">
+                                            Dinilai: {classProgress.completedCount}/{classProgress.totalCount}
+                                          </span>
+                                        )}
+                                        <span className="font-bold text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded-md">
+                                          Lap {selectedArena}: {scheduledInArena}/{cls.athletes.length}
+                                        </span>
+                                      </div>
                                     </div>
                                   </div>
 
                                   <div className="p-2.5 bg-white flex-1">
-                                    <div className="rounded-lg border border-slate-300 overflow-hidden">
+                                    <div
+                                      className={`rounded-lg border overflow-hidden ${
+                                        classProgress.isClassCompleted
+                                          ? 'border-emerald-300'
+                                          : 'border-slate-300'
+                                      }`}
+                                    >
                                       <div className="max-h-60 overflow-y-auto divide-y divide-slate-200">
                                         {cls.athletes.map((ath, idx) => {
                                           const activeHere = currentMatch?.athlete_id === ath.id;
-                                          const finishedMatch = matches.find(
-                                            (m) => m.athlete_id === ath.id && m.status === 'selesai'
-                                          );
+                                          const athProgress = classProgress.byAthleteId[ath.id];
                                           return (
                                             <div
                                               key={ath.id}
-                                              className={`flex items-center justify-between gap-2 px-2.5 py-2 text-xs ${
+                                              className={`flex items-center justify-between gap-2 px-2.5 py-2 text-xs transition-colors ${
                                                 activeHere
-                                                  ? 'bg-emerald-50'
-                                                  : idx % 2 === 0
-                                                    ? 'bg-white'
-                                                    : 'bg-gray-100/90'
+                                                  ? 'bg-blue-50 border-l-4 border-l-blue-600'
+                                                  : athProgress?.isScored
+                                                    ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                    : athProgress?.isInProgress
+                                                      ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                      : idx % 2 === 0
+                                                        ? 'bg-white'
+                                                        : 'bg-gray-100/90'
                                               }`}
                                             >
                                               <div className="flex items-center gap-2 min-w-0">
-                                                {cls.isDrawn ? (
+                                                {athProgress?.isScored ? (
+                                                  <span className="px-1.5 h-5 rounded-md bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                                                    {cls.isDrawn ? `✓ #${idx + 1}` : `✓ ${idx + 1}`}
+                                                  </span>
+                                                ) : cls.isDrawn ? (
                                                   <span className="px-1.5 h-5 rounded-md bg-[#C8102E] text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
                                                     #{idx + 1}
                                                   </span>
@@ -1000,11 +1044,15 @@ export default function OperatorPage() {
                                                     {ath.name}
                                                     {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
                                                   </div>
-                                                  <div className="text-[10px] text-gray-600 truncate">
-                                                    {ath.contingent || '-'} • {ath.dan_level || '-'}
-                                                    {finishedMatch?.final_score
-                                                      ? ` • Skor: ${finishedMatch.final_score.toFixed(3)}`
-                                                      : ''}
+                                                  <div className="text-[10px] text-gray-600 flex flex-wrap items-center gap-1">
+                                                    <span className="truncate">
+                                                      {ath.contingent || '-'} • {ath.dan_level || '-'}
+                                                    </span>
+                                                    {athProgress?.isScored && (
+                                                      <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-black text-[9px] tabular-nums">
+                                                        ✓ Selesai{athProgress.score !== null ? ` • ${formatScore(athProgress.score)}` : ''}
+                                                      </span>
+                                                    )}
                                                   </div>
                                                 </div>
                                               </div>
@@ -1019,12 +1067,14 @@ export default function OperatorPage() {
                                                 }
                                                 className={`h-7 px-2.5 text-[10px] font-black shrink-0 ${
                                                   activeHere
-                                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                                    : 'bg-gray-900 hover:bg-[#C8102E] text-white'
+                                                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                                                    : athProgress?.isScored
+                                                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                                      : 'bg-gray-900 hover:bg-[#C8102E] text-white'
                                                 }`}
                                               >
                                                 <Play className="w-3 h-3 mr-1" />
-                                                {activeHere ? 'Aktif di Wasit' : 'Tampilkan'}
+                                                {activeHere ? 'Aktif di Wasit' : athProgress?.isScored ? 'Nilai Ulang' : 'Tampilkan'}
                                               </Button>
                                             </div>
                                           );
@@ -1137,12 +1187,33 @@ export default function OperatorPage() {
                             </div>
 
                             <div className="p-3.5 space-y-4">
-                              {section.classes.map((cls) => (
+                              {section.classes.map((cls) => {
+                                const poolStandings = cls.pools.map((pool) =>
+                                  evaluatePemulaPoolStandings(pool, allMatches, settings)
+                                );
+                                const classScoredCount = poolStandings.reduce(
+                                  (sum, s) => sum + s.completedCount,
+                                  0
+                                );
+                                const isPemulaClassCompleted =
+                                  cls.pools.length > 0 && poolStandings.every((s) => s.isPoolCompleted);
+
+                                return (
                                 <div
                                   key={cls.key}
-                                  className="rounded-xl border-2 border-slate-300 border-t-4 border-t-emerald-600 bg-white overflow-hidden"
+                                  className={`rounded-xl border-2 border-t-4 border-t-emerald-600 bg-white overflow-hidden transition-all ${
+                                    isPemulaClassCompleted
+                                      ? 'border-emerald-500 ring-2 ring-emerald-200/90 shadow-md'
+                                      : 'border-slate-300'
+                                  }`}
                                 >
-                                  <div className="px-3.5 py-2.5 bg-slate-100/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                  <div
+                                    className={`px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                                      isPemulaClassCompleted
+                                        ? 'bg-emerald-100/90 border-emerald-300'
+                                        : 'bg-slate-100/90 border-slate-200'
+                                    }`}
+                                  >
                                     <div className="flex flex-wrap items-center gap-2">
                                       <span className="font-black text-xs text-slate-900">
                                         {cls.ageGroup}
@@ -1159,36 +1230,53 @@ export default function OperatorPage() {
                                           Urutan Abjad (Belum Drawing)
                                         </Badge>
                                       )}
+                                      {isPemulaClassCompleted ? (
+                                        <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                          ✓ Selesai Dinilai ({classScoredCount}/{cls.athletes.length})
+                                        </Badge>
+                                      ) : classScoredCount > 0 ? (
+                                        <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                          Dinilai {classScoredCount}/{cls.athletes.length}
+                                        </Badge>
+                                      ) : null}
                                     </div>
                                   </div>
 
                                   <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/50">
-                                    {cls.pools.map((pool) => {
-                                      const poolStanding = evaluatePemulaPoolStandings(pool, allMatches, settings);
+                                    {cls.pools.map((pool, poolIdx) => {
+                                      const poolStanding = poolStandings[poolIdx];
                                       return (
                                         <div
                                           key={pool.groupName}
-                                          className={`rounded-xl border-2 bg-white shadow-xs overflow-hidden flex flex-col ${
+                                          className={`rounded-xl border-2 bg-white overflow-hidden flex flex-col transition-all ${
                                             poolStanding.isPoolCompleted
-                                              ? 'border-amber-400'
-                                              : 'border-emerald-400'
+                                              ? 'border-emerald-500 ring-2 ring-emerald-200/90 shadow-md'
+                                              : 'border-emerald-400 shadow-xs'
                                           }`}
                                         >
                                           <div
                                             className={`px-3 py-2 border-b-2 flex items-center justify-between gap-2 ${
                                               poolStanding.isPoolCompleted
-                                                ? 'bg-amber-50/90 border-amber-200'
+                                                ? 'bg-emerald-600 text-white border-emerald-700'
                                                 : 'bg-emerald-100/80 border-emerald-200'
                                             }`}
                                           >
                                             <div className="min-w-0">
-                                              <div className="font-black text-xs text-emerald-950 truncate">
+                                              <div
+                                                className={`font-black text-xs truncate ${
+                                                  poolStanding.isPoolCompleted ? 'text-white' : 'text-emerald-950'
+                                                }`}
+                                              >
                                                 {pool.poolCode} • {cls.ageGroup} ({cls.gender})
                                               </div>
-                                              <div className="text-[10px] font-semibold text-emerald-800">
+                                              <div
+                                                className={`text-[10px] font-semibold ${
+                                                  poolStanding.isPoolCompleted ? 'text-emerald-50' : 'text-emerald-800'
+                                                }`}
+                                              >
                                                 {poolStanding.isPoolCompleted ? (
-                                                  <span className="text-amber-900 font-black">
-                                                    ✓ Penilaian Selesai ({poolStanding.completedCount}/{poolStanding.totalCount})
+                                                  <span className="font-black">
+                                                    ✓ Selesai Dinilai ({poolStanding.completedCount}/{poolStanding.totalCount})
                                                   </span>
                                                 ) : (
                                                   <span>
@@ -1201,11 +1289,11 @@ export default function OperatorPage() {
                                               variant="outline"
                                               className={`text-[10px] font-black shrink-0 ${
                                                 poolStanding.isPoolCompleted
-                                                  ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                                  ? 'bg-white text-emerald-800 border-0 shadow-xs'
                                                   : 'bg-white text-emerald-800 border-emerald-300'
                                               }`}
                                             >
-                                              {poolStanding.isPoolCompleted ? 'Hasil Juara' : `${pool.athletes.length} Atlet`}
+                                              {poolStanding.isPoolCompleted ? '✓ Hasil Juara' : `${pool.athletes.length} Atlet`}
                                             </Badge>
                                           </div>
                                           <div className="divide-y divide-gray-200 flex-1">
@@ -1215,17 +1303,27 @@ export default function OperatorPage() {
                                               return (
                                                 <div
                                                   key={ath.id}
-                                                  className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
+                                                  className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
                                                     activeHere
-                                                      ? 'bg-emerald-50'
-                                                      : idx % 2 === 0
-                                                        ? 'bg-white'
-                                                        : 'bg-gray-100/90'
+                                                      ? 'bg-blue-50 border-l-4 border-l-blue-600'
+                                                      : standing?.isScored
+                                                        ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                        : standing?.isInProgress
+                                                          ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                          : idx % 2 === 0
+                                                            ? 'bg-white'
+                                                            : 'bg-gray-100/90'
                                                   }`}
                                                 >
                                                   <div className="flex items-center gap-2 min-w-0">
-                                                    <span className="w-5 h-5 rounded border border-gray-300 bg-white text-[10px] font-black text-gray-700 flex items-center justify-center shrink-0 tabular-nums">
-                                                      {idx + 1}
+                                                    <span
+                                                      className={`w-5 h-5 rounded border text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                                        standing?.isScored
+                                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                                          : 'bg-white text-gray-700 border-gray-300'
+                                                      }`}
+                                                    >
+                                                      {standing?.isScored ? '✓' : idx + 1}
                                                     </span>
                                                     <div className="min-w-0">
                                                       <div className="font-bold text-gray-900 truncate">
@@ -1238,7 +1336,7 @@ export default function OperatorPage() {
                                                           <>
                                                             <span>•</span>
                                                             {standing.score !== null && (
-                                                              <span className="font-black text-slate-800 tabular-nums">
+                                                              <span className="font-black text-emerald-900 tabular-nums">
                                                                 {formatScore(standing.score)}
                                                               </span>
                                                             )}
@@ -1249,8 +1347,8 @@ export default function OperatorPage() {
                                                         ) : standing?.isScored && standing.score !== null ? (
                                                           <>
                                                             <span>•</span>
-                                                            <span className="font-bold text-emerald-700 tabular-nums">
-                                                              Skor {formatScore(standing.score)}
+                                                            <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-black text-[9px] tabular-nums">
+                                                              ✓ Selesai • {formatScore(standing.score)}
                                                             </span>
                                                           </>
                                                         ) : standing?.isInProgress ? (
@@ -1271,9 +1369,13 @@ export default function OperatorPage() {
                                                         groupName: pool.groupName,
                                                       })
                                                     }
-                                                    className="h-7 px-2.5 text-[10px] font-black bg-emerald-700 hover:bg-emerald-800 text-white shrink-0"
+                                                    className={`h-7 px-2.5 text-[10px] font-black shrink-0 ${
+                                                      activeHere
+                                                        ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                                                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                                    }`}
                                                   >
-                                                    <Play className="w-3 h-3 mr-1" /> {activeHere ? 'Aktif' : 'Tampilkan'}
+                                                    <Play className="w-3 h-3 mr-1" /> {activeHere ? 'Aktif' : standing?.isScored ? 'Nilai Ulang' : 'Tampilkan'}
                                                   </Button>
                                                 </div>
                                               );
@@ -1303,7 +1405,8 @@ export default function OperatorPage() {
                                     })}
                                   </div>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </section>
                         );
@@ -1314,16 +1417,16 @@ export default function OperatorPage() {
               </Card>
             )}
 
-            {/* SUB-TAB C: BAGAN SPEED KICKING */}
+            {/* SUB-TAB C: POOL SPEED KICKING */}
             {bracketSubTab === 'speed_kick' && (
               <Card className="border-t-4 border-t-amber-500">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base flex items-center gap-2">
                     <Zap className="w-5 h-5 text-amber-600" />
-                    Bagan Speed Kicking — Lapangan {selectedArena}
+                    Pool Speed Kicking — Lapangan {selectedArena}
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Eksekusi kelas Speed Kicking atau pilih atlet langsung untuk tampil di Console Penilaian Wasit Lapangan {selectedArena}.
+                    Susunan pool dikelompokkan berdasarkan Gender &amp; Kelompok Umur mengikuti hasil drawing resmi Admin. Eksekusi pool atau pilih atlet untuk tampil di Console Penilaian Wasit Lapangan {selectedArena}.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1332,89 +1435,271 @@ export default function OperatorPage() {
                       Belum ada atlet Speed Kicking yang terdaftar.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {speedKickClasses.map((cls) => (
-                        <div
-                          key={cls.key}
-                          className="rounded-2xl border border-amber-200 bg-white shadow-xs overflow-hidden flex flex-col"
-                        >
-                          <div className="p-3.5 bg-amber-50 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge className="bg-amber-600 text-white text-[10px] font-black uppercase">
-                                {cls.ageGroup}
-                              </Badge>
-                              <Badge variant="outline" className="bg-white border-amber-300 text-amber-900 text-[10px] font-black uppercase">
-                                {cls.gender}
-                              </Badge>
-                              <Badge variant="outline" className="bg-white border-amber-300 text-amber-900 text-[10px] font-black uppercase">
-                                {cls.level}
-                              </Badge>
-                            </div>
-                            <span className="text-xs font-black text-amber-950">{cls.athletes.length} Atlet</span>
-                          </div>
+                    <div className="space-y-5">
+                      {speedKickClassesByGender.map((section) => {
+                        const sectionAthletes = section.classes.reduce((sum, c) => sum + c.athletes.length, 0);
+                        const sectionPools = section.classes.reduce((sum, c) => sum + c.pools.length, 0);
+                        const genderWrapper =
+                          section.gender === 'Putra'
+                            ? 'border-blue-300 bg-blue-50/40'
+                            : section.gender === 'Putri'
+                              ? 'border-pink-300 bg-pink-50/40'
+                              : 'border-violet-300 bg-violet-50/40';
+                        const genderHeaderBg =
+                          section.gender === 'Putra'
+                            ? 'bg-blue-100/90 border-blue-200 text-blue-950'
+                            : section.gender === 'Putri'
+                              ? 'bg-pink-100/90 border-pink-200 text-pink-950'
+                              : 'bg-violet-100/90 border-violet-200 text-violet-950';
+                        const genderAccent =
+                          section.gender === 'Putra'
+                            ? 'bg-blue-600 text-white'
+                            : section.gender === 'Putri'
+                              ? 'bg-pink-600 text-white'
+                              : 'bg-violet-600 text-white';
 
-                          <div className="p-3 space-y-1.5 max-h-56 overflow-y-auto flex-1">
-                            {cls.athletes.map((ath, idx) => {
-                              const activeHere = currentMatch?.athlete_id === ath.id;
-                              return (
-                                <div
-                                  key={ath.id}
-                                  className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-xs ${
-                                    activeHere
-                                      ? 'bg-emerald-50 border-emerald-400'
-                                      : 'bg-gray-50 border-gray-100'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <span className="w-5 h-5 rounded-md bg-white border border-gray-200 text-[10px] font-black text-gray-700 flex items-center justify-center shrink-0">
-                                      {idx + 1}
-                                    </span>
-                                    <div className="min-w-0">
-                                      <div className="font-bold text-gray-900 truncate">{ath.name}</div>
-                                      <div className="text-[10px] text-gray-500 truncate">
-                                        {ath.contingent} • {ath.dan_level}
+                        return (
+                          <section
+                            key={section.gender}
+                            className={`rounded-2xl border-2 ${genderWrapper} shadow-sm overflow-hidden`}
+                          >
+                            <div className={`px-4 py-2.5 border-b-2 ${genderHeaderBg} flex flex-wrap items-center justify-between gap-2`}>
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black uppercase ${genderAccent}`}>
+                                  Cluster {section.gender}
+                                </span>
+                                <span className="text-xs font-extrabold">
+                                  {section.classes.length} Kelompok Umur • {sectionPools} Pool • {sectionAthletes} Atlet
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="p-3.5 space-y-4">
+                              {section.classes.map((cls) => {
+                                const poolStandings = cls.pools.map((pool) =>
+                                  evaluateSpeedKickPoolStandings(pool, allMatches, settings)
+                                );
+                                const classScoredCount = poolStandings.reduce(
+                                  (sum, s) => sum + s.completedCount,
+                                  0
+                                );
+                                const isSpeedKickClassCompleted =
+                                  cls.pools.length > 0 && poolStandings.every((s) => s.isPoolCompleted);
+
+                                return (
+                                  <div
+                                    key={cls.key}
+                                    className={`rounded-xl border-2 border-t-4 bg-white overflow-hidden transition-all ${
+                                      isSpeedKickClassCompleted
+                                        ? 'border-emerald-500 border-t-emerald-600 ring-2 ring-emerald-200/90 shadow-md'
+                                        : 'border-slate-300 border-t-amber-500'
+                                    }`}
+                                  >
+                                    <div
+                                      className={`px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                                        isSpeedKickClassCompleted
+                                          ? 'bg-emerald-100/90 border-emerald-300'
+                                          : 'bg-slate-100/90 border-slate-200'
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-black text-xs text-slate-900">
+                                          {cls.ageGroup}
+                                        </span>
+                                        <Badge variant="outline" className="text-[10px] font-black bg-white border-slate-300">
+                                          {cls.pools.length} Pool • {cls.athletes.length} Atlet
+                                        </Badge>
+                                        {cls.isDrawn ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            ✓ Urutan Drawing Admin
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-amber-50 text-amber-800 border-amber-300">
+                                            Urutan Abjad (Belum Drawing)
+                                          </Badge>
+                                        )}
+                                        {isSpeedKickClassCompleted ? (
+                                          <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
+                                            ✓ Selesai Dinilai ({classScoredCount}/{cls.athletes.length})
+                                          </Badge>
+                                        ) : classScoredCount > 0 ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            Dinilai {classScoredCount}/{cls.athletes.length}
+                                          </Badge>
+                                        ) : null}
                                       </div>
                                     </div>
-                                  </div>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    onClick={() =>
-                                      handleSendAthleteToJudges(ath, {
-                                        round: 'final',
-                                        groupName: cls.className,
-                                      })
-                                    }
-                                    className="h-7 px-2.5 text-[10px] font-black bg-amber-600 hover:bg-amber-700 text-white shrink-0"
-                                  >
-                                    <Play className="w-3 h-3 mr-1" /> {activeHere ? 'Aktif' : 'Tampilkan'}
-                                  </Button>
-                                </div>
-                              );
-                            })}
-                          </div>
 
-                          <div className="p-3 bg-gray-50 border-t border-gray-100 flex items-center gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => handleExecuteSpeedKickClass(cls, true)}
-                              className="h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
-                            >
-                              <Play className="w-3.5 h-3.5 mr-1" /> Eksekusi &amp; Tampilkan
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleExecuteSpeedKickClass(cls, false)}
-                              className="h-8 text-xs font-bold bg-white"
-                            >
-                              Antrekan
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
+                                    <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-3 bg-slate-50/50">
+                                      {cls.pools.map((pool, poolIdx) => {
+                                        const poolStanding = poolStandings[poolIdx];
+                                        return (
+                                          <div
+                                            key={pool.groupName}
+                                            className={`rounded-xl border-2 bg-white overflow-hidden flex flex-col transition-all ${
+                                              poolStanding.isPoolCompleted
+                                                ? 'border-emerald-500 ring-2 ring-emerald-200/90 shadow-md'
+                                                : 'border-amber-400 shadow-xs'
+                                            }`}
+                                          >
+                                            <div
+                                              className={`px-3 py-2 border-b-2 flex items-center justify-between gap-2 ${
+                                                poolStanding.isPoolCompleted
+                                                  ? 'bg-emerald-600 text-white border-emerald-700'
+                                                  : 'bg-amber-100/80 border-amber-200'
+                                              }`}
+                                            >
+                                              <div className="min-w-0">
+                                                <div
+                                                  className={`font-black text-xs truncate ${
+                                                    poolStanding.isPoolCompleted ? 'text-white' : 'text-amber-950'
+                                                  }`}
+                                                >
+                                                  {pool.poolCode} • {cls.ageGroup} ({cls.gender})
+                                                </div>
+                                                <div
+                                                  className={`text-[10px] font-semibold ${
+                                                    poolStanding.isPoolCompleted ? 'text-emerald-50' : 'text-amber-900'
+                                                  }`}
+                                                >
+                                                  {poolStanding.isPoolCompleted ? (
+                                                    <span className="font-black">
+                                                      ✓ Selesai Dinilai ({poolStanding.completedCount}/{poolStanding.totalCount})
+                                                    </span>
+                                                  ) : (
+                                                    <span>
+                                                      Dinilai {poolStanding.completedCount}/{poolStanding.totalCount}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <Badge
+                                                variant="outline"
+                                                className={`text-[10px] font-black shrink-0 ${
+                                                  poolStanding.isPoolCompleted
+                                                    ? 'bg-white text-emerald-800 border-0 shadow-xs'
+                                                    : 'bg-white text-amber-900 border-amber-300'
+                                                }`}
+                                              >
+                                                {poolStanding.isPoolCompleted ? '✓ Hasil Juara' : `${pool.athletes.length} Atlet`}
+                                              </Badge>
+                                            </div>
+                                            <div className="divide-y divide-gray-200 flex-1">
+                                              {pool.athletes.map((ath, idx) => {
+                                                const standing = poolStanding.byAthleteId[ath.id];
+                                                const activeHere = currentMatch?.athlete_id === ath.id;
+                                                return (
+                                                  <div
+                                                    key={ath.id}
+                                                    className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                                                      activeHere
+                                                        ? 'bg-blue-50 border-l-4 border-l-blue-600'
+                                                        : standing?.isScored
+                                                          ? 'bg-emerald-50/95 border-l-4 border-l-emerald-500'
+                                                          : standing?.isInProgress
+                                                            ? 'bg-amber-50/90 border-l-4 border-l-amber-400'
+                                                            : idx % 2 === 0
+                                                              ? 'bg-white'
+                                                              : 'bg-gray-100/90'
+                                                    }`}
+                                                  >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                      <span
+                                                        className={`w-5 h-5 rounded border text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                                          standing?.isScored
+                                                            ? 'bg-emerald-600 text-white border-emerald-700'
+                                                            : 'bg-white text-gray-700 border-gray-300'
+                                                        }`}
+                                                      >
+                                                        {standing?.isScored ? '✓' : idx + 1}
+                                                      </span>
+                                                      <div className="min-w-0">
+                                                        <div className="font-bold text-gray-900 truncate">
+                                                          {ath.name}
+                                                        </div>
+                                                        <div className="text-[10px] text-gray-600 flex flex-wrap items-center gap-1">
+                                                          <span className="truncate">{ath.contingent}</span>
+                                                          {poolStanding.isPoolCompleted && standing?.medalInfo && standing.juaraLabel ? (
+                                                            <>
+                                                              <span>•</span>
+                                                              {standing.score !== null && (
+                                                                <span className="font-black text-emerald-900 tabular-nums">
+                                                                  {standing.score.toFixed(1)} pts
+                                                                </span>
+                                                              )}
+                                                              <span className={`px-1.5 py-0.2 rounded border font-black text-[9px] ${standing.medalInfo.color}`}>
+                                                                {standing.juaraLabel} • {standing.medalInfo.medal}
+                                                              </span>
+                                                            </>
+                                                          ) : standing?.isScored && standing.score !== null ? (
+                                                            <>
+                                                              <span>•</span>
+                                                              <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white font-black text-[9px] tabular-nums">
+                                                                ✓ Selesai • {standing.score.toFixed(1)} pts
+                                                              </span>
+                                                            </>
+                                                          ) : standing?.isInProgress ? (
+                                                            <>
+                                                              <span>•</span>
+                                                              <span className="font-bold text-amber-700">Sedang Dinilai</span>
+                                                            </>
+                                                          ) : null}
+                                                        </div>
+                                                      </div>
+                                                    </div>
+                                                    <Button
+                                                      type="button"
+                                                      size="sm"
+                                                      onClick={() =>
+                                                        handleSendAthleteToJudges(ath, {
+                                                          round: 'final',
+                                                          groupName: pool.groupName,
+                                                        })
+                                                      }
+                                                      className={`h-7 px-2.5 text-[10px] font-black shrink-0 ${
+                                                        activeHere
+                                                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                                                          : standing?.isScored
+                                                            ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                                            : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                                      }`}
+                                                    >
+                                                      <Play className="w-3 h-3 mr-1" /> {activeHere ? 'Aktif' : standing?.isScored ? 'Nilai Ulang' : 'Tampilkan'}
+                                                    </Button>
+                                                  </div>
+                                                );
+                                              })}
+                                            </div>
+                                            <div className="p-2.5 bg-gray-50 border-t border-gray-200 flex items-center gap-1.5">
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => handleExecuteSpeedKickPool(pool, true)}
+                                                className="flex-1 h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
+                                              >
+                                                <Play className="w-3.5 h-3.5 mr-1" /> Eksekusi &amp; Tampilkan
+                                              </Button>
+                                              <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => handleExecuteSpeedKickPool(pool, false)}
+                                                className="h-8 text-xs font-bold bg-white"
+                                              >
+                                                Antrekan
+                                              </Button>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </section>
+                        );
+                      })}
                     </div>
                   )}
                 </CardContent>
