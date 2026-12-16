@@ -23,8 +23,15 @@ import {
   SpeedKickScoreDetail,
   TournamentSettings,
 } from '@/types/database';
-import { calculateFormScore, getMatchJudgeScoreBreakdown } from '@/lib/bracket-logic';
+import {
+  calculateFormScore,
+  calculateMatchFinalScore,
+  getMatchJudgeScoreBreakdown,
+} from '@/lib/bracket-logic';
 import { printRecapSheet } from '@/lib/export-utils';
+
+// Media display always shows 3 active judges (J1, J2, J3) — J4 and J5 are not displayed on Media
+const MEDIA_JUDGE_POSITIONS = ['J1', 'J2', 'J3'] as const;
 
 function formatRoundLabel(round?: Match['round']): string {
   if (round === 'final') return 'Final';
@@ -135,67 +142,83 @@ export default function MediaProjectorPage() {
   const isSpeedKick = currentMatch?.category_type === 'speed_kick';
   const activeForm: 1 | 2 = currentMatch?.active_form === 2 ? 2 : 1;
 
-  // Calculate active form scores
-  const form1Result = calculateFormScore(currentMatch?.scores?.form1_scores || {}, settings);
-  const form2Result = calculateFormScore(currentMatch?.scores?.form2_scores || {}, settings);
+  // Media always displays and evaluates J1, J2, J3 only (J4 and J5 are hidden on Media)
+  const positions = MEDIA_JUDGE_POSITIONS;
+
+  // Calculate active form scores strictly from J1, J2, J3
+  const form1Result = calculateFormScore(
+    currentMatch?.scores?.form1_scores || {},
+    settings,
+    positions
+  );
+  const form2Result = calculateFormScore(
+    currentMatch?.scores?.form2_scores || {},
+    settings,
+    positions
+  );
   const activeFormResult = activeForm === 2 ? form2Result : form1Result;
   const speedKickScores: Record<string, SpeedKickScoreDetail> =
     currentMatch?.scores?.speed_kick_scores || {};
 
-  // Determine judge positions to show (respects settings.judges_per_session and any submitted J4/J5)
-  const configuredJudges = settings.judges_per_session === 5 ? 5 : 3;
-  const submittedPositions = isSpeedKick
-    ? Object.keys(speedKickScores)
-    : Object.keys(activeFormResult.details);
-  const maxSubmittedIdx = submittedPositions.reduce((max, pos) => {
-    const num = parseInt(pos.replace(/^J/i, ''), 10);
-    return Number.isFinite(num) ? Math.max(max, num) : max;
-  }, 0);
-  const judgesCount = Math.max(configuredJudges, maxSubmittedIdx > 3 ? 5 : 0);
-  const positions = Array.from({ length: judgesCount }, (_, i) => `J${i + 1}`);
+  // Check whether ALL 3 judges (J1, J2, J3) have submitted scores for the active form
+  const submittedCountActive = positions.filter((pos) =>
+    isSpeedKick ? Boolean(speedKickScores[pos]) : Boolean(activeFormResult.details[pos])
+  ).length;
+  const allActiveJudgesSubmitted =
+    Boolean(currentMatch) && submittedCountActive === positions.length;
 
-  // Compute main big green score (formatted to 2 decimals like 0.00 in the broadcast scoreboard)
-  let mainScoreDisplay = '0.00';
-  if (currentMatch) {
-    if (isSpeedKick) {
-      const speedList = Object.values(speedKickScores);
-      if (speedList.length > 0) {
-        const avgPts =
-          currentMatch.speed_kick_total_points ??
-          speedList.reduce((acc, s) => acc + (s?.total_points || 0), 0) / speedList.length;
-        mainScoreDisplay = avgPts.toFixed(2);
-      } else if (
-        currentMatch.speed_kick_total_points !== null &&
-        currentMatch.speed_kick_total_points !== undefined
-      ) {
-        mainScoreDisplay = currentMatch.speed_kick_total_points.toFixed(2);
-      }
-    } else {
-      const activeSubmittedCount = Object.keys(activeFormResult.details).length;
-      if (activeSubmittedCount > 0) {
-        mainScoreDisplay = activeFormResult.averageScore.toFixed(2);
-      } else if (
-        currentMatch.final_score !== null &&
-        currentMatch.final_score !== undefined &&
-        currentMatch.final_score > 0
-      ) {
-        mainScoreDisplay = currentMatch.final_score.toFixed(2);
-      }
-    }
+  const form1AllSubmitted =
+    Boolean(currentMatch) && positions.every((pos) => Boolean(form1Result.details[pos]));
+  const form2AllSubmitted =
+    Boolean(currentMatch) && positions.every((pos) => Boolean(form2Result.details[pos]));
+  const isTwoForms = !isSpeedKick && currentMatch?.forms_count === 2;
+  const matchFinalCalc = currentMatch
+    ? calculateMatchFinalScore(currentMatch, settings, positions)
+    : null;
+
+  // Compute main big green score — ONLY revealed once ALL 3 judges have submitted!
+  let mainScoreDisplay = '--.--';
+  let mainScoreCaption = '';
+  if (!currentMatch) {
+    mainScoreDisplay = '0.000';
+    mainScoreCaption = 'MENUNGGU PARTAI';
+  } else if (!allActiveJudgesSubmitted) {
+    mainScoreDisplay = isSpeedKick ? '--.--' : '-.---';
+    mainScoreCaption = `MENUNGGU PENILAIAN JURI (${submittedCountActive}/${positions.length})`;
+  } else if (isSpeedKick) {
+    const sumPts = positions.reduce(
+      (acc, pos) => acc + (speedKickScores[pos]?.total_points || 0),
+      0
+    );
+    const exactAvgPts = Math.round((sumPts / positions.length + Number.EPSILON) * 100) / 100;
+    mainScoreDisplay = exactAvgPts.toFixed(2);
+    mainScoreCaption = 'NILAI AKHIR SPEED KICKING (RATA-RATA 3 JURI)';
+  } else if (isTwoForms && activeForm === 2 && form1AllSubmitted && form2AllSubmitted && matchFinalCalc?.finalScore !== null && matchFinalCalc?.finalScore !== undefined) {
+    mainScoreDisplay = matchFinalCalc.finalScore.toFixed(3);
+    mainScoreCaption = `ACT 1: ${form1Result.averageScore.toFixed(3)}  |  ACT 2: ${form2Result.averageScore.toFixed(3)}  |  NILAI AKHIR`;
+  } else {
+    mainScoreDisplay = activeFormResult.averageScore.toFixed(3);
+    const gamjeomNote =
+      activeFormResult.gamjeomAvg > 0
+        ? `  •  GAMJEOM -${activeFormResult.gamjeomAvg.toFixed(2)}`
+        : '';
+    mainScoreCaption = isTwoForms
+      ? `SKOR ACT ${activeForm} (RATA-RATA 3 JURI)${gamjeomNote}`
+      : `NILAI AKHIR (RATA-RATA 3 JURI)${gamjeomNote}`;
   }
 
   // Detect live per-judge score arrivals and trigger brief visual feedback on the updated row & total score
   const liveScoreKey = currentMatch
     ? isSpeedKick
-      ? Object.entries(speedKickScores)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([pos, d]) => `${pos}:${d?.submitted_at || ''}:${d?.total_points ?? 0}`)
+      ? positions
+          .filter((pos) => Boolean(speedKickScores[pos]))
+          .map((pos) => `${pos}:${speedKickScores[pos]?.submitted_at || ''}:${speedKickScores[pos]?.total_points ?? 0}`)
           .join('|')
-      : Object.entries(activeFormResult.details)
-          .sort(([a], [b]) => a.localeCompare(b))
+      : positions
+          .filter((pos) => Boolean(activeFormResult.details[pos]))
           .map(
-            ([pos, d]) =>
-              `${pos}:${d?.submitted_at || ''}:${d?.accuracy ?? 0}:${d?.presentation_total ?? 0}`
+            (pos) =>
+              `${pos}:${activeFormResult.details[pos]?.submitted_at || ''}:${activeFormResult.details[pos]?.accuracy ?? 0}:${activeFormResult.details[pos]?.presentation_total ?? 0}:${activeFormResult.details[pos]?.gamjeom_penalty ?? 0}`
           )
           .join('|')
     : '';
@@ -282,37 +305,69 @@ export default function MediaProjectorPage() {
     '-'
   ).toUpperCase();
 
-  // Referee names footer line (matches "Referee : Name 1 | Name 2 | ...")
-  // Priority: 1) Judge who actually submitted score on this match, 2) Live public /arena_rosters,
-  // 3) Synced cloud judges (when Admin session), 4) Position fallback (J1..J5) — never stale hardcoded names
-  const arenaJudges = judgesList.filter(
-    (j) => j.assigned_arena === selectedArena && !j.is_backup && j.status === 'active'
-  );
-  const hasRealRosterOrCloudJudges =
-    Object.keys(arenaRoster).length > 0 || dbService.hasCloudJudges();
-  const refereeNames = positions.map((pos) => {
+  // Referee names footer line — strictly matched to on-duty J1, J2, J3 for this arena.
+  // Priority per seat (J1, J2, J3):
+  // 1) Live /arena_rosters for selectedArena (updated whenever J1/J2/J3 logs in, switches arena, submits, or Admin updates Master Wasit)
+  // 2) Cloud-synced Master Wasit assigned to selectedArena & seat (ONLY when cloud judges are loaded — never leak DEFAULT_JUDGES)
+  // 3) Judge name recorded on the current match's submitted score for that seat
+  // 4) '-' when no referee is currently assigned/logged in for that seat
+  const normalizeSeatPos = (raw?: string): string => {
+    const cleaned = (raw || '').trim().toUpperCase();
+    if (/^[1-5]$/.test(cleaned)) return `J${cleaned}`;
+    if (/^J[1-5]$/.test(cleaned)) return cleaned;
+    return cleaned;
+  };
+  const isRealJudgeName = (name?: string): boolean => {
+    const trimmed = (name || '').trim();
+    if (!trimmed) return false;
+    if (trimmed.toLowerCase() === 'juri') return false;
+    if (trimmed.startsWith('Juri (')) return false;
+    return true;
+  };
+  const hasCloudJudgesData = dbService.hasCloudJudges();
+  const arenaJudges = hasCloudJudgesData
+    ? judgesList.filter(
+        (j) => j.assigned_arena === selectedArena && !j.is_backup && j.status === 'active'
+      )
+    : [];
+  const refereeEntries = positions.map((pos) => {
+    const rosterName = arenaRoster[pos];
+    if (isRealJudgeName(rosterName)) {
+      return { pos, name: rosterName.trim() };
+    }
+    const matchedArenaJudge = arenaJudges.find((j) => normalizeSeatPos(j.position) === pos);
+    if (matchedArenaJudge && isRealJudgeName(matchedArenaJudge.name)) {
+      return { pos, name: matchedArenaJudge.name.trim() };
+    }
     const submittedName = isSpeedKick
       ? speedKickScores[pos]?.judge_name
       : activeFormResult.details[pos]?.judge_name ||
         currentMatch?.scores?.form1_scores?.[pos]?.judge_name ||
         currentMatch?.scores?.form2_scores?.[pos]?.judge_name;
-    if (submittedName && !submittedName.startsWith('Juri (')) {
-      return submittedName;
+    if (isRealJudgeName(submittedName)) {
+      return { pos, name: (submittedName as string).trim() };
     }
-    if (arenaRoster[pos]) {
-      return arenaRoster[pos];
-    }
-    const matchedArenaJudge = arenaJudges.find((j) => j.position === pos);
-    if (hasRealRosterOrCloudJudges && matchedArenaJudge) {
-      return matchedArenaJudge.name;
-    }
-    return submittedName || pos;
+    return { pos, name: '-' };
   });
+  const refereeDisplayLine = refereeEntries
+    .map(({ pos, name }) => `${pos}: ${name}`)
+    .join('  |  ');
 
-  // Top standings for standings view
+  // Top standings for standings view (only include matches where all 3 judges submitted or match is finished)
   const completedStandings = arenaMatches
-    .filter((m) => (m.final_score ?? 0) > 0)
-    .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0))
+    .map((m) => {
+      const breakdown = getMatchJudgeScoreBreakdown(m, settings, positions);
+      const isMatchSpeed = m.category_type === 'speed_kick';
+      const allThreeDone = isMatchSpeed
+        ? positions.every((pos) => Boolean(m.scores?.speed_kick_scores?.[pos]))
+        : m.forms_count === 2
+          ? positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos])) &&
+            positions.every((pos) => Boolean(m.scores?.form2_scores?.[pos]))
+          : positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos]));
+      return { match: m, breakdown, allThreeDone };
+    })
+    .filter(({ match, breakdown, allThreeDone }) => (allThreeDone || match.status === 'selesai') && (breakdown.overallAverage ?? 0) > 0)
+    .sort((a, b) => (b.breakdown.overallAverage ?? 0) - (a.breakdown.overallAverage ?? 0))
     .slice(0, 10);
 
   return (
@@ -435,20 +490,21 @@ export default function MediaProjectorPage() {
 
                   const redValue = isSpeedKick
                     ? speedDetail
-                      ? String(speedDetail.body_kicks)
+                      ? String(speedDetail.body_kicks + speedDetail.head_kicks + speedDetail.spin_head_kicks)
                       : '0'
                     : detail
-                      ? detail.accuracy.toFixed(1)
+                      ? formatPresentationValue(detail.accuracy)
                       : '0.0';
 
                   const blueValue = isSpeedKick
                     ? speedDetail
-                      ? String(speedDetail.head_kicks + speedDetail.spin_head_kicks)
-                      : '0'
+                      ? speedDetail.total_points.toFixed(1)
+                      : '0.0'
                     : detail
                       ? formatPresentationValue(detail.presentation_total)
                       : '0.0';
 
+                  const hasGamjeom = !isSpeedKick && Boolean(detail && detail.gamjeom_penalty > 0);
                   const isHighlighted = Boolean(highlightedJudges[pos]);
 
                   return (
@@ -462,9 +518,16 @@ export default function MediaProjectorPage() {
                             : 'bg-[#0F0F0F]'
                       }`}
                     >
-                      <span className="font-bold text-[#F5F500] text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight">
-                        {pos}
-                      </span>
+                      <div className="flex flex-col">
+                        <span className="font-bold text-[#F5F500] text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight">
+                          {pos}
+                        </span>
+                        {hasGamjeom && detail && (
+                          <span className="text-[clamp(0.65rem,1vw,0.95rem)] font-bold text-rose-400 mt-1 tabular-nums">
+                            GJ -{detail.gamjeom_penalty.toFixed(1)}
+                          </span>
+                        )}
+                      </div>
 
                       <span
                         className={`font-bold text-[#FF1A1A] text-right tabular-nums text-[clamp(1.75rem,3.8vw,4rem)] leading-none tracking-tight transition-transform duration-300 ${
@@ -502,15 +565,28 @@ export default function MediaProjectorPage() {
                   </div>
                 </div>
 
-                {/* Giant Bright Green Final Score */}
-                <div className="flex-1 flex items-center justify-center min-h-[160px]">
+                {/* Giant Bright Green Final Score (revealed only after all 3 judges submit) */}
+                <div className="flex-1 flex flex-col items-center justify-center min-h-[160px] gap-[1vh]">
                   <div
-                    className={`font-bold text-[#1DB900] tabular-nums leading-none tracking-tight text-[clamp(6rem,18vw,17.5rem)] transition-transform duration-300 ${
-                      scorePulse ? 'scale-105 brightness-110' : 'scale-100'
-                    }`}
+                    className={`font-bold tabular-nums leading-none tracking-tight text-[clamp(4.75rem,14.5vw,15rem)] transition-all duration-300 ${
+                      allActiveJudgesSubmitted
+                        ? 'text-[#1DB900]'
+                        : 'text-neutral-600'
+                    } ${scorePulse && allActiveJudgesSubmitted ? 'scale-105 brightness-110' : 'scale-100'}`}
                   >
                     {mainScoreDisplay}
                   </div>
+                  {mainScoreCaption && (
+                    <div
+                      className={`px-5 py-1 rounded-full text-[clamp(0.75rem,1.25vw,1.2rem)] font-bold tracking-wider uppercase tabular-nums ${
+                        allActiveJudgesSubmitted
+                          ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/60'
+                          : 'bg-amber-950/70 text-amber-300 border border-amber-700/60'
+                      }`}
+                    >
+                      {mainScoreCaption}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -518,7 +594,7 @@ export default function MediaProjectorPage() {
             {/* 3. BOTTOM GREEN REFEREE LINE */}
             <div className="w-full text-center pt-[0.6vh]">
               <p className="text-[#22C55E] font-medium tracking-wide text-[clamp(0.85rem,1.45vw,1.45rem)] leading-snug truncate">
-                Referee : {refereeNames.join(' | ')}
+                Referee : {refereeDisplayLine}
               </p>
             </div>
           </div>
@@ -549,8 +625,14 @@ export default function MediaProjectorPage() {
                       <th className="py-3 px-4">Nama Atlet</th>
                       <th className="py-3 px-4">Kontingen</th>
                       <th className="py-3 px-4">Kategori</th>
-                      {positions.map((pos) => (
-                        <th key={pos} className="py-3 px-3 text-right">{pos}</th>
+                      {refereeEntries.map(({ pos, name }) => (
+                        <th
+                          key={pos}
+                          className="py-3 px-3 text-right"
+                          title={name !== '-' ? `${pos}: ${name}` : pos}
+                        >
+                          {pos}
+                        </th>
                       ))}
                       <th className="py-3 px-4 text-right">Act 1</th>
                       <th className="py-3 px-4 text-right">Act 2</th>
@@ -558,9 +640,8 @@ export default function MediaProjectorPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {completedStandings.map((m, idx) => {
+                    {completedStandings.map(({ match: m, breakdown }, idx) => {
                       const ath = athletesList.find((a) => a.id === m.athlete_id) || m.athlete;
-                      const breakdown = getMatchJudgeScoreBreakdown(m, settings);
                       return (
                         <tr
                           key={m.id}
@@ -593,25 +674,27 @@ export default function MediaProjectorPage() {
                                 {j && j.hasScore
                                   ? breakdown.isSpeedKick
                                     ? (j.speedKickPoints ?? 0).toFixed(1)
-                                    : (j.combinedScore ?? 0).toFixed(2)
+                                    : (j.combinedScore ?? 0).toFixed(3)
                                   : '-'}
                               </td>
                             );
                           })}
                           <td className="py-3 px-4 text-right font-bold text-[#FF4D4D] tabular-nums">
                             {breakdown.form1Average !== null
-                              ? breakdown.form1Average.toFixed(2)
+                              ? breakdown.form1Average.toFixed(3)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-bold text-[#4D79FF] tabular-nums">
                             {breakdown.form2Average !== null
-                              ? breakdown.form2Average.toFixed(2)
+                              ? breakdown.form2Average.toFixed(3)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-extrabold text-[#1DB900] text-lg tabular-nums">
                             {breakdown.overallAverage !== null
-                              ? breakdown.overallAverage.toFixed(2)
-                              : '0.00'}
+                              ? breakdown.isSpeedKick
+                                ? breakdown.overallAverage.toFixed(2)
+                                : breakdown.overallAverage.toFixed(3)
+                              : '0.000'}
                           </td>
                         </tr>
                       );

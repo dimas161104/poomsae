@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/dialog';
 import { formatScore, formatScore2, getYouTubeEmbedUrl, getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
 import { dbService } from '@/lib/db-service';
-import { clearAllSessions, getRoleSession } from '@/lib/session';
+import { clearAllSessions, getRoleSession, setRoleSession } from '@/lib/session';
 import { Match, TournamentSettings } from '@/types/database';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
@@ -251,6 +251,16 @@ export default function JudgeStationPage() {
     }
   }, [authReady, isJudgeCloudSynced, signInJudgeWithCodePin]);
 
+  // Keep live public arena roster synced with the judge's active arena, seat (J1-J3), and real name
+  // both after cloud reconnect and whenever the judge switches arena
+  useEffect(() => {
+    const trimmedName = (judgeName || '').trim();
+    if (!trimmedName || trimmedName.toLowerCase() === 'juri' || trimmedName.startsWith('Juri (')) {
+      return;
+    }
+    void dbService.reportActiveJudgeToRoster(selectedArena, judgePosition, trimmedName);
+  }, [isJudgeCloudSynced, selectedArena, judgePosition, judgeName]);
+
   // Dedicated real-time document listener for active match on Judge console
   const activeMatchId = activeMatch?.id;
   useEffect(() => {
@@ -429,20 +439,50 @@ export default function JudgeStationPage() {
   const history = isForm1 ? history1 : history2;
   const setHistory = isForm1 ? setHistory1 : setHistory2;
 
+  // Scoring rule constants from tournament settings
+  const accuracyBase = settings.accuracy_base || 4.00;
+  const presentationMax = settings.presentation_max || 6.00;
+  const minorStep = settings.minor_deduction || 0.10;
+  const majorStep = settings.major_deduction || 0.30;
+  const gamjeomUnit = settings.gamjeom_penalty || 0.30;
+
   // Presentation total for active form
-  const presentationTotal = Math.min(6.00, Math.round((speedPower + rhythmTempo + expression) * 100) / 100);
-  const gamjeomDeduction = gamjeomCount * 0.30;
-  const totalScoreCurrentForm = Math.max(0, Math.min(10.00, Math.round((accuracy + presentationTotal - gamjeomDeduction) * 1000) / 1000));
+  const presentationTotal = Math.min(
+    presentationMax,
+    Math.round((speedPower + rhythmTempo + expression + Number.EPSILON) * 100) / 100
+  );
+  const gamjeomDeduction = Math.round((gamjeomCount * gamjeomUnit + Number.EPSILON) * 100) / 100;
+  const totalScoreCurrentForm = Math.max(
+    0,
+    Math.min(10.00, Math.round((accuracy + presentationTotal - gamjeomDeduction + Number.EPSILON) * 1000) / 1000)
+  );
 
-  // 2-form combined average with strict 6.00 presentation cap and 3-decimal precision
-  const pres1 = Math.min(6.00, Math.round((speedPower1 + rhythmTempo1 + expression1) * 100) / 100);
-  const form1Score = Math.max(0, Math.min(10.00, Math.round((accuracy1 + pres1 - gamjeomCount1 * 0.3) * 1000) / 1000));
+  // 2-form combined average with strict presentation cap and 3-decimal precision
+  const pres1 = Math.min(
+    presentationMax,
+    Math.round((speedPower1 + rhythmTempo1 + expression1 + Number.EPSILON) * 100) / 100
+  );
+  const gamjeom1Penalty = Math.round((gamjeomCount1 * gamjeomUnit + Number.EPSILON) * 100) / 100;
+  const form1Score = Math.max(
+    0,
+    Math.min(10.00, Math.round((accuracy1 + pres1 - gamjeom1Penalty + Number.EPSILON) * 1000) / 1000)
+  );
 
-  const pres2 = Math.min(6.00, Math.round((speedPower2 + rhythmTempo2 + expression2) * 100) / 100);
-  const form2Score = Math.max(0, Math.min(10.00, Math.round((accuracy2 + pres2 - gamjeomCount2 * 0.3) * 1000) / 1000));
+  const pres2 = Math.min(
+    presentationMax,
+    Math.round((speedPower2 + rhythmTempo2 + expression2 + Number.EPSILON) * 100) / 100
+  );
+  const gamjeom2Penalty = Math.round((gamjeomCount2 * gamjeomUnit + Number.EPSILON) * 100) / 100;
+  const form2Score = Math.max(
+    0,
+    Math.min(10.00, Math.round((accuracy2 + pres2 - gamjeom2Penalty + Number.EPSILON) * 1000) / 1000)
+  );
   
   const formsCount = activeMatch?.forms_count || settings.forms_count || 2;
-  const finalScoreResult = formsCount === 1 ? form1Score : Math.round(((form1Score + form2Score) / 2) * 1000) / 1000;
+  const finalScoreResult =
+    formsCount === 1
+      ? form1Score
+      : Math.round(((form1Score + form2Score) / 2 + Number.EPSILON) * 1000) / 1000;
   const activeAthlete = activeMatch
     ? athletesList.find((a) => a.id === activeMatch.athlete_id) || activeMatch.athlete
     : undefined;
@@ -451,58 +491,62 @@ export default function JudgeStationPage() {
   const bodyPoint = settings.speed_kick_body_point || 1.0;
   const headPoint = settings.speed_kick_head_point || 3.0;
   const spinHeadPoint = settings.speed_kick_spin_head_point || 4.0;
-  const speedKickTotal = Math.round(((bodyKicks * bodyPoint) + (headKicks * headPoint) + (spinHeadKicks * spinHeadPoint)) * 10) / 10;
+  const speedKickTotal =
+    Math.round((bodyKicks * bodyPoint + headKicks * headPoint + spinHeadKicks * spinHeadPoint + Number.EPSILON) * 10) /
+    10;
 
-  // Deduction handlers
+  const computeAccuracyFromCounts = useCallback(
+    (mCount: number, majCount: number) =>
+      Math.max(
+        0,
+        Math.min(
+          accuracyBase,
+          Math.round((accuracyBase - mCount * minorStep - majCount * majorStep + Number.EPSILON) * 100) / 100
+        )
+      ),
+    [accuracyBase, minorStep, majorStep]
+  );
+
+  // Deduction handlers (deterministic from counts so accuracy never drifts)
   const handleMinorDeduction = useCallback(() => {
-    if (isSubmitted) return;
-    if (accuracy >= 0.10) {
-      setAccuracy(prev => Math.max(0, Math.round((prev - 0.10) * 100) / 100));
-      setMinorCount(prev => prev + 1);
-      setHistory(prev => [...prev, 'minor']);
-    }
-  }, [accuracy, isSubmitted, setAccuracy, setMinorCount, setHistory]);
+    if (isSubmitted || accuracy <= 0) return;
+    const nextMinor = minorCount + 1;
+    setMinorCount(nextMinor);
+    setAccuracy(computeAccuracyFromCounts(nextMinor, majorCount));
+    setHistory(prev => [...prev, 'minor']);
+  }, [accuracy, isSubmitted, minorCount, majorCount, computeAccuracyFromCounts, setAccuracy, setMinorCount, setHistory]);
 
   const handleMajorDeduction = useCallback(() => {
-    if (isSubmitted) return;
-    if (accuracy >= 0.30) {
-      setAccuracy(prev => Math.max(0, Math.round((prev - 0.30) * 100) / 100));
-      setMajorCount(prev => prev + 1);
-      setHistory(prev => [...prev, 'major']);
-    }
-  }, [accuracy, isSubmitted, setAccuracy, setMajorCount, setHistory]);
+    if (isSubmitted || accuracy <= 0) return;
+    const nextMajor = majorCount + 1;
+    setMajorCount(nextMajor);
+    setAccuracy(computeAccuracyFromCounts(minorCount, nextMajor));
+    setHistory(prev => [...prev, 'major']);
+  }, [accuracy, isSubmitted, minorCount, majorCount, computeAccuracyFromCounts, setAccuracy, setMajorCount, setHistory]);
 
   const handleCancelMinorDeduction = useCallback(() => {
     if (isSubmitted || minorCount <= 0) return;
     const nextMinor = Math.max(0, minorCount - 1);
-    const restoredAccuracy = Math.max(
-      0,
-      Math.min(4.00, Math.round((4.00 - nextMinor * 0.10 - majorCount * 0.30) * 100) / 100)
-    );
     setMinorCount(nextMinor);
-    setAccuracy(restoredAccuracy);
+    setAccuracy(computeAccuracyFromCounts(nextMinor, majorCount));
     setHistory(prev => {
       const idx = prev.lastIndexOf('minor');
       if (idx === -1) return prev;
       return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
     });
-  }, [isSubmitted, minorCount, majorCount, setAccuracy, setMinorCount, setHistory]);
+  }, [isSubmitted, minorCount, majorCount, computeAccuracyFromCounts, setAccuracy, setMinorCount, setHistory]);
 
   const handleCancelMajorDeduction = useCallback(() => {
     if (isSubmitted || majorCount <= 0) return;
     const nextMajor = Math.max(0, majorCount - 1);
-    const restoredAccuracy = Math.max(
-      0,
-      Math.min(4.00, Math.round((4.00 - minorCount * 0.10 - nextMajor * 0.30) * 100) / 100)
-    );
     setMajorCount(nextMajor);
-    setAccuracy(restoredAccuracy);
+    setAccuracy(computeAccuracyFromCounts(minorCount, nextMajor));
     setHistory(prev => {
       const idx = prev.lastIndexOf('major');
       if (idx === -1) return prev;
       return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
     });
-  }, [isSubmitted, minorCount, majorCount, setAccuracy, setMajorCount, setHistory]);
+  }, [isSubmitted, minorCount, majorCount, computeAccuracyFromCounts, setAccuracy, setMajorCount, setHistory]);
 
   const handleUndoDeduction = useCallback(() => {
     if (isSubmitted || history.length === 0) return;
@@ -510,14 +554,14 @@ export default function JudgeStationPage() {
     if (last === 'minor') {
       const nextMinor = Math.max(0, minorCount - 1);
       setMinorCount(nextMinor);
-      setAccuracy(Math.max(0, Math.min(4.00, Math.round((4.00 - nextMinor * 0.10 - majorCount * 0.30) * 100) / 100)));
+      setAccuracy(computeAccuracyFromCounts(nextMinor, majorCount));
     } else if (last === 'major') {
       const nextMajor = Math.max(0, majorCount - 1);
       setMajorCount(nextMajor);
-      setAccuracy(Math.max(0, Math.min(4.00, Math.round((4.00 - minorCount * 0.10 - nextMajor * 0.30) * 100) / 100)));
+      setAccuracy(computeAccuracyFromCounts(minorCount, nextMajor));
     }
     setHistory(prev => prev.slice(0, -1));
-  }, [isSubmitted, history, minorCount, majorCount, setAccuracy, setMinorCount, setMajorCount, setHistory]);
+  }, [isSubmitted, history, minorCount, majorCount, computeAccuracyFromCounts, setAccuracy, setMinorCount, setMajorCount, setHistory]);
 
   const handleGamjeom = () => {
     if (isSubmitted) return;
@@ -648,49 +692,47 @@ export default function JudgeStationPage() {
       let result;
 
       if (mode === 'poomsae') {
-        const submitForm1 = !isForm1Submitted && (activeFormTab === 1 || formsCount === 1);
-        const submitForm2 =
-          formsCount === 2 && !isForm2Submitted && (activeFormTab === 2 || hasEvaluatedForm2);
+        // Strictly submit ONLY the active form tab so untouched Form 2 (default 10.00) is NEVER accidentally submitted
+        const submitForm1 = formsCount === 1 || activeFormTab === 1;
+        const submitForm2 = formsCount === 2 && activeFormTab === 2;
 
-        const form1Payload =
-          submitForm1 || (!submitForm1 && !submitForm2 && activeFormTab === 1)
-            ? {
-                judge_id: judgePosition,
-                judge_position: judgePosition,
-                judge_name: judgeName,
-                accuracy: accuracy1,
-                minor_deductions: minorCount1,
-                major_deductions: majorCount1,
-                speed_power: speedPower1,
-                rhythm_tempo: rhythmTempo1,
-                expression_energy: expression1,
-                presentation_total: Math.min(6.0, speedPower1 + rhythmTempo1 + expression1),
-                gamjeom_count: gamjeomCount1,
-                gamjeom_penalty: gamjeomCount1 * 0.30,
-                total_score: form1Score,
-                submitted_at: submittedAt,
-              }
-            : undefined;
+        const form1Payload = submitForm1
+          ? {
+              judge_id: judgePosition,
+              judge_position: judgePosition,
+              judge_name: judgeName,
+              accuracy: accuracy1,
+              minor_deductions: minorCount1,
+              major_deductions: majorCount1,
+              speed_power: speedPower1,
+              rhythm_tempo: rhythmTempo1,
+              expression_energy: expression1,
+              presentation_total: pres1,
+              gamjeom_count: gamjeomCount1,
+              gamjeom_penalty: gamjeom1Penalty,
+              total_score: form1Score,
+              submitted_at: submittedAt,
+            }
+          : undefined;
 
-        const form2Payload =
-          submitForm2 || (!submitForm1 && !submitForm2 && activeFormTab === 2 && formsCount === 2)
-            ? {
-                judge_id: judgePosition,
-                judge_position: judgePosition,
-                judge_name: judgeName,
-                accuracy: accuracy2,
-                minor_deductions: minorCount2,
-                major_deductions: majorCount2,
-                speed_power: speedPower2,
-                rhythm_tempo: rhythmTempo2,
-                expression_energy: expression2,
-                presentation_total: Math.min(6.0, speedPower2 + rhythmTempo2 + expression2),
-                gamjeom_count: gamjeomCount2,
-                gamjeom_penalty: gamjeomCount2 * 0.30,
-                total_score: form2Score,
-                submitted_at: submittedAt,
-              }
-            : undefined;
+        const form2Payload = submitForm2
+          ? {
+              judge_id: judgePosition,
+              judge_position: judgePosition,
+              judge_name: judgeName,
+              accuracy: accuracy2,
+              minor_deductions: minorCount2,
+              major_deductions: majorCount2,
+              speed_power: speedPower2,
+              rhythm_tempo: rhythmTempo2,
+              expression_energy: expression2,
+              presentation_total: pres2,
+              gamjeom_count: gamjeomCount2,
+              gamjeom_penalty: gamjeom2Penalty,
+              total_score: form2Score,
+              submitted_at: submittedAt,
+            }
+          : undefined;
 
         result = await dbService.submitJudgeScores(activeMatch.id, judgePosition, {
           form1: form1Payload,
@@ -798,7 +840,7 @@ export default function JudgeStationPage() {
           </DialogHeader>
 
           {/* Info when sending Form 1 first on a 2-form match */}
-          {mode === 'poomsae' && formsCount === 2 && activeFormTab === 1 && !hasEvaluatedForm2 && !isForm2Submitted && (
+          {mode === 'poomsae' && formsCount === 2 && activeFormTab === 1 && !isForm2Submitted && (
             <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
               <div className="text-xs text-amber-800">
@@ -812,21 +854,18 @@ export default function JudgeStationPage() {
             <span className="text-[10px] text-gray-500 font-bold uppercase">
               {mode === 'speed_kick'
                 ? 'Total Poin Yang Akan Dikirim'
-                : formsCount === 2 && !isForm1Submitted && (activeFormTab === 2 || hasEvaluatedForm2)
-                  ? 'Nilai Form 1 & Form 2 Yang Akan Dikirim'
-                  : `Nilai Form ${activeFormTab} Yang Akan Dikirim`}
+                : `Nilai Form ${activeFormTab} Yang Akan Dikirim`}
             </span>
             <div className="text-3xl md:text-4xl font-black font-mono tabular-nums text-[#C8102E] my-1">
               {mode === 'speed_kick'
                 ? speedKickTotal.toFixed(1)
-                : formsCount === 2 && !isForm1Submitted && (activeFormTab === 2 || hasEvaluatedForm2)
-                  ? formatScore(finalScoreResult)
-                  : formatScore(activeFormTab === 2 ? form2Score : form1Score)}
+                : formatScore(activeFormTab === 2 ? form2Score : form1Score)}
             </div>
-            {mode === 'poomsae' && formsCount === 2 && (activeFormTab === 2 || hasEvaluatedForm2) && (
+            {mode === 'poomsae' && formsCount === 2 && activeFormTab === 2 && isForm1Submitted && (
               <div className="text-xs text-gray-500 mt-1 space-y-0.5 font-mono tabular-nums">
-                <p>Form 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span>{isForm1Submitted ? ' (Tersimpan)' : ''}</p>
+                <p>Form 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span> (Tersimpan)</p>
                 <p>Form 2: <span className="font-bold text-gray-700">{formatScore(form2Score)}</span></p>
+                <p>Rata-rata 2 Form: <span className="font-bold text-[#C8102E]">{formatScore(finalScoreResult)}</span></p>
               </div>
             )}
             <p className="text-xs font-bold text-gray-800 mt-1">
@@ -898,7 +937,13 @@ export default function JudgeStationPage() {
               <button
                 key={ar}
                 type="button"
-                onClick={() => setSelectedArena(ar)}
+                onClick={() => {
+                  setSelectedArena(ar);
+                  const sess = getRoleSession('juri');
+                  if (sess) {
+                    setRoleSession('juri', { ...sess, arena: ar });
+                  }
+                }}
                 className={`px-2 h-6 rounded text-[11px] font-black transition-all cursor-pointer ${
                   selectedArena === ar
                     ? 'bg-[#C8102E] text-white'
@@ -1266,7 +1311,7 @@ export default function JudgeStationPage() {
                 </div>
                 <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-1 flex items-center justify-between">
                   <span className="text-slate-400">Ak {formatScore2(accuracy)} · Pr {formatScore2(presentationTotal)}</span>
-                  {formsCount === 2 && (
+                  {formsCount === 2 && (isForm1Submitted && (activeFormTab === 2 || isForm2Submitted)) && (
                     <span className="text-rose-300 font-bold">Avg {formatScore(finalScoreResult)}</span>
                   )}
                 </div>

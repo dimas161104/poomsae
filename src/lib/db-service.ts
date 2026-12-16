@@ -49,7 +49,7 @@ import {
   SpeedKickScoreDetail,
   BracketDrawing,
 } from '@/types/database';
-import { calculateMatchFinalScore } from './bracket-logic';
+import { calculateMatchFinalScore, normalizeJudgeScoreDetail } from './bracket-logic';
 
 // Initial Default Tournament Settings
 export const DEFAULT_SETTINGS: TournamentSettings = {
@@ -290,7 +290,7 @@ export const DEFAULT_MATCHES: Match[] = [
     status: 'aktif',
     is_current: true,
     operator_notes: 'Partai ke-42 sedang berlangsung di Arena A',
-    final_score: 8.416,
+    final_score: 8.417,
     form1_final_score: 8.433,
     form2_final_score: 8.400,
     scores: {
@@ -1069,7 +1069,7 @@ class DataService {
         // Ensure SHA-256 judge & staff (admin/operator) login credentials and public arena rosters are available in Firestore
         void this.syncAllJudgeCredentialsToFirestore(false);
         void this.syncAllStaffCredentialsToFirestore(false);
-        void this.syncArenaRostersToFirestore();
+        void this.syncArenaRostersToFirestore(false);
       }
 
       this.saveLocalSliceAndNotify('judges');
@@ -1629,7 +1629,7 @@ class DataService {
     return this.hasReceivedCloudJudges || this.firestoreSyncedDocs.judges.size > 0;
   }
 
-  public async syncArenaRostersToFirestore(): Promise<void> {
+  public async syncArenaRostersToFirestore(forceOverwrite = false): Promise<void> {
     if (!this.canWriteToFirestore() || !this.isFirebaseAdmin) return;
     const nowIso = new Date().toISOString();
     const arenas: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
@@ -1651,27 +1651,47 @@ class DataService {
           }
         });
 
-      const localClean: Record<string, string> = {};
-      (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
-        if (slots[pos]) localClean[pos] = slots[pos] as string;
-      });
-      this.arenaRosters = { ...this.arenaRosters, [arenaCode]: localClean };
-
       try {
         const ref = doc(db, 'arena_rosters', arenaCode);
         const snap = await getDoc(ref);
         if (snap.exists()) {
           const existingData = snap.data() as Record<string, unknown>;
+          const mergedSlots: Record<string, string | null> = { ...slots };
+          if (!forceOverwrite) {
+            // Passive Admin sync: keep any live logged-in referee already occupying a seat
+            (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
+              const existingVal =
+                typeof existingData[pos] === 'string' && (existingData[pos] as string).trim()
+                  ? (existingData[pos] as string).trim()
+                  : null;
+              if (existingVal) {
+                mergedSlots[pos] = existingVal;
+              }
+            });
+          }
+
+          const localClean: Record<string, string> = {};
+          (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
+            if (mergedSlots[pos]) localClean[pos] = mergedSlots[pos] as string;
+          });
+          this.arenaRosters = { ...this.arenaRosters, [arenaCode]: localClean };
+
           const unchanged = (['J1', 'J2', 'J3', 'J4', 'J5'] as const).every(
-            (pos) => (existingData[pos] ?? null) === slots[pos]
+            (pos) => (existingData[pos] ?? null) === mergedSlots[pos]
           );
           if (unchanged) continue;
           await updateDoc(ref, {
-            ...slots,
+            ...mergedSlots,
             updated_at: nowIso,
             updatedAt: serverTimestamp(),
           });
         } else {
+          const localClean: Record<string, string> = {};
+          (['J1', 'J2', 'J3', 'J4', 'J5'] as const).forEach((pos) => {
+            if (slots[pos]) localClean[pos] = slots[pos] as string;
+          });
+          this.arenaRosters = { ...this.arenaRosters, [arenaCode]: localClean };
+
           await setDoc(ref, {
             arena_code: arenaCode,
             ...slots,
@@ -1700,7 +1720,7 @@ class DataService {
     const pos = normalizeJudgePosition(position);
     if (!['J1', 'J2', 'J3', 'J4', 'J5'].includes(pos)) return;
     const cleanName = (judgeName || '').trim().slice(0, 120);
-    if (!cleanName || cleanName.startsWith('Juri (')) return;
+    if (!cleanName || cleanName.toLowerCase() === 'juri' || cleanName.startsWith('Juri (')) return;
 
     this.arenaRosters = {
       ...this.arenaRosters,
@@ -2271,14 +2291,21 @@ class DataService {
 
     const buildMergedMatch = (baseMatch: Match): Match => {
       const baseScores = baseMatch.scores || { form1_scores: {}, form2_scores: {} };
+      const normalizedForm1 = payload.form1
+        ? normalizeJudgeScoreDetail({ ...payload.form1, judge_position: posKey }, this.settings)
+        : undefined;
+      const normalizedForm2 = payload.form2
+        ? normalizeJudgeScoreDetail({ ...payload.form2, judge_position: posKey }, this.settings)
+        : undefined;
+
       const mergedScores: Match['scores'] = {
         form1_scores: {
           ...(baseScores.form1_scores || {}),
-          ...(payload.form1 ? { [posKey]: { ...payload.form1, judge_position: posKey } } : {}),
+          ...(normalizedForm1 ? { [posKey]: normalizedForm1 } : {}),
         },
         form2_scores: {
           ...(baseScores.form2_scores || {}),
-          ...(payload.form2 ? { [posKey]: { ...payload.form2, judge_position: posKey } } : {}),
+          ...(normalizedForm2 ? { [posKey]: normalizedForm2 } : {}),
         },
         ...(baseScores.speed_kick_scores ? { speed_kick_scores: { ...baseScores.speed_kick_scores } } : {}),
       };
@@ -2441,15 +2468,31 @@ class DataService {
 
     const buildMergedSpeedKick = (baseMatch: Match): Match => {
       const baseScores = baseMatch.scores || { form1_scores: {}, form2_scores: {} };
+      const bodyPt = this.settings.speed_kick_body_point || 1.0;
+      const headPt = this.settings.speed_kick_head_point || 3.0;
+      const spinPt = this.settings.speed_kick_spin_head_point || 4.0;
+      const bodyKicks = Math.max(0, Math.round(Number(scoreDetail.body_kicks) || 0));
+      const headKicks = Math.max(0, Math.round(Number(scoreDetail.head_kicks) || 0));
+      const spinKicks = Math.max(0, Math.round(Number(scoreDetail.spin_head_kicks) || 0));
+      const computedPoints =
+        Math.round((bodyKicks * bodyPt + headKicks * headPt + spinKicks * spinPt + Number.EPSILON) * 10) / 10;
+
       const mergedSpeedScores: Record<string, SpeedKickScoreDetail> = {
         ...(baseScores.speed_kick_scores || {}),
-        [posKey]: { ...scoreDetail, judge_position: posKey },
+        [posKey]: {
+          ...scoreDetail,
+          judge_position: posKey,
+          body_kicks: bodyKicks,
+          head_kicks: headKicks,
+          spin_head_kicks: spinKicks,
+          total_points: computedPoints,
+        },
       };
       const speedList = Object.values(mergedSpeedScores);
       const totalPts = speedList.reduce((acc, s) => acc + (s?.total_points || 0), 0);
       const avgPts =
         speedList.length > 0
-          ? Math.max(0, Math.min(1000, Math.round((totalPts / speedList.length) * 100) / 100))
+          ? Math.max(0, Math.min(1000, Math.round((totalPts / speedList.length + Number.EPSILON) * 100) / 100))
           : 0;
 
       return {
@@ -2599,7 +2642,7 @@ class DataService {
         .forEach((j) => {
           void this.updateJudge(j);
         });
-      void this.syncArenaRostersToFirestore();
+      void this.syncArenaRostersToFirestore(true);
     }
   }
 
@@ -2898,7 +2941,7 @@ class DataService {
       }
       this.firestoreSyncedDocs.judges.add(safeId);
       await this.syncJudgeCredential(normalized, prevJudge);
-      void this.syncArenaRostersToFirestore();
+      void this.syncArenaRostersToFirestore(true);
       return { ok: true, syncedToCloud: true };
     } catch (error) {
       try {
@@ -2955,7 +2998,7 @@ class DataService {
         }
       }
 
-      void this.syncArenaRostersToFirestore();
+      void this.syncArenaRostersToFirestore(true);
       return { ok: true, syncedToCloud: true };
     } catch (error) {
       try {
@@ -2979,7 +3022,7 @@ class DataService {
         .then(() => {
           this.firestoreSyncedDocs.judges.add(safeId);
           void this.syncJudgeCredential(normalized);
-          void this.syncArenaRostersToFirestore();
+          void this.syncArenaRostersToFirestore(true);
         })
         .catch((error) => {
           try {

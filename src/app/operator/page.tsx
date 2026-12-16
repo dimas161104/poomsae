@@ -1892,7 +1892,7 @@ export default function OperatorPage() {
                   </div>
                 ) : (
                   filteredQueueMatches.map((m) => {
-                    const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+                    const breakdown = getMatchJudgeScoreBreakdown(m, settings, judgesPositions);
                     const isMatchSpeed = breakdown.isSpeedKick;
                     const skCount = isMatchSpeed
                       ? judgesPositions.filter((pos) => Boolean(m.scores?.speed_kick_scores?.[pos])).length
@@ -1970,14 +1970,18 @@ export default function OperatorPage() {
                                 ? `F1: ${f1Count}/${requiredJudgeCount} · F2: ${f2Count}/${requiredJudgeCount}`
                                 : `Wasit: ${activeCount}/${requiredJudgeCount}`}
                           </span>
-                          {breakdown.overallAverage !== null && (
+                          {(allJudgesScored || m.status === 'selesai') && breakdown.overallAverage !== null ? (
                             <span className="text-[11px] font-mono font-bold text-[#C8102E]">
-                              Rata-rata:{' '}
+                              Nilai Akhir:{' '}
                               {isMatchSpeed
-                                ? `${breakdown.overallAverage.toFixed(1)} pts`
+                                ? `${breakdown.overallAverage.toFixed(2)} pts`
                                 : breakdown.overallAverage.toFixed(3)}
                             </span>
-                          )}
+                          ) : someJudgesScored ? (
+                            <span className="text-[10px] font-semibold text-amber-600">
+                              Menunggu semua juri
+                            </span>
+                          ) : null}
                         </div>
                         {scoredJudges.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 mt-1 pt-1 border-t border-gray-100 text-[10px] font-mono text-gray-600">
@@ -2050,16 +2054,57 @@ export default function OperatorPage() {
                   );
                 })}
                 {currentMatch && (() => {
-                  const currentBreakdown = getMatchJudgeScoreBreakdown(currentMatch, settings);
+                  const currentBreakdown = getMatchJudgeScoreBreakdown(
+                    currentMatch,
+                    settings,
+                    judgesPositions
+                  );
+                  const allActiveComplete = submittedJudgesCount >= requiredJudgeCount;
+                  const f1Complete = !isCurrentSpeedKick
+                    ? judgesPositions.every((pos) => Boolean(currentMatch.scores?.form1_scores?.[pos]))
+                    : false;
+                  const f2Complete =
+                    !isCurrentSpeedKick && currentMatch.forms_count === 2
+                      ? judgesPositions.every((pos) => Boolean(currentMatch.scores?.form2_scores?.[pos]))
+                      : false;
+                  const allMatchFormsComplete = isCurrentSpeedKick
+                    ? allActiveComplete
+                    : currentMatch.forms_count === 2
+                      ? f1Complete && f2Complete
+                      : f1Complete;
+
+                  let label = 'Nilai Akhir (Semua Juri)';
+                  let valueText = `Menunggu (${submittedJudgesCount}/${requiredJudgeCount})`;
+                  let isReady = false;
+
+                  if (allMatchFormsComplete && currentBreakdown.overallAverage !== null) {
+                    isReady = true;
+                    valueText = currentBreakdown.isSpeedKick
+                      ? `${currentBreakdown.overallAverage.toFixed(2)} pts`
+                      : currentBreakdown.overallAverage.toFixed(3);
+                  } else if (
+                    !isCurrentSpeedKick &&
+                    currentMatch.forms_count === 2 &&
+                    allActiveComplete
+                  ) {
+                    isReady = true;
+                    const formAvg =
+                      currentActiveForm === 2
+                        ? currentBreakdown.form2Average
+                        : currentBreakdown.form1Average;
+                    label = `Rata-rata Form ${currentActiveForm}`;
+                    valueText = formAvg !== null ? formAvg.toFixed(3) : '-';
+                  }
+
                   return (
                     <div className="flex items-center justify-between text-xs pt-2 mt-1 border-t border-gray-200">
-                      <span className="font-bold text-gray-800">Rata-rata Semua Juri</span>
-                      <span className="font-mono font-black text-sm text-[#C8102E]">
-                        {currentBreakdown.overallAverage !== null
-                          ? currentBreakdown.isSpeedKick
-                            ? `${currentBreakdown.overallAverage.toFixed(2)} pts`
-                            : currentBreakdown.overallAverage.toFixed(3)
-                          : '-'}
+                      <span className="font-bold text-gray-800">{label}</span>
+                      <span
+                        className={`font-mono font-black ${
+                          isReady ? 'text-sm text-[#C8102E]' : 'text-[11px] text-amber-600'
+                        }`}
+                      >
+                        {valueText}
                       </span>
                     </div>
                   );

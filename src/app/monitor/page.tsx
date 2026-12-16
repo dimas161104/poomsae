@@ -2,20 +2,25 @@
 
 import React, { useState, useEffect } from 'react';
 import { 
-  Trophy, BarChart3, Monitor, FileText, Maximize2, Download, 
-  Wifi, Radio, CheckCircle, Award, Eye, RefreshCw, Filter, Calendar 
+  Trophy, BarChart3, Monitor, FileText, Maximize2, 
+  Wifi, Radio, Eye 
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { PublicNavbar, PublicFooter } from '@/components/shared/public-layout';
 import { dbService } from '@/lib/db-service';
 import { Match, TournamentSettings } from '@/types/database';
-import { calculateFormScore } from '@/lib/bracket-logic';
+import {
+  calculateFormScore,
+  calculateMatchFinalScore,
+  getMatchJudgeScoreBreakdown,
+} from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
-import { printRecapSheet } from '@/lib/export-utils';
 import { getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
+
+const MONITOR_JUDGE_POSITIONS = ['J1', 'J2', 'J3'] as const;
 
 export default function MonitorPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -56,14 +61,88 @@ export default function MonitorPage() {
   const currentMatch = matches.find(m => m.arena_code === selectedArena && m.is_current) ||
                        matches.find(m => m.arena_code === selectedArena);
 
-  const arenaMatches = matches.filter(m => m.arena_code === selectedArena);
-  const completedMatches = [...arenaMatches]
-    .filter(m => (m.final_score ?? 0) > 0)
-    .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
+  const positions = [...MONITOR_JUDGE_POSITIONS];
+  const requiredJudgeCount = positions.length;
 
-  const form1Result = calculateFormScore(currentMatch?.scores?.form1_scores || {}, settings);
-  const judgesCount = settings.judges_per_session || 3;
-  const positions = Array.from({ length: judgesCount }, (_, i) => `J${i + 1}`);
+  const arenaMatches = matches.filter(m => m.arena_code === selectedArena);
+  const completedMatches = arenaMatches
+    .map((m) => {
+      const breakdown = getMatchJudgeScoreBreakdown(m, settings, positions);
+      const isSpeed = breakdown.isSpeedKick;
+      const isFullyScored = isSpeed
+        ? positions.every((pos) => Boolean(m.scores?.speed_kick_scores?.[pos]))
+        : m.forms_count === 2
+          ? positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos])) &&
+            positions.every((pos) => Boolean(m.scores?.form2_scores?.[pos]))
+          : positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos]));
+      return { match: m, breakdown, isFullyScored };
+    })
+    .filter(({ match, breakdown, isFullyScored }) =>
+      breakdown.overallAverage !== null && (isFullyScored || match.status === 'selesai')
+    )
+    .sort((a, b) => (b.breakdown.overallAverage ?? 0) - (a.breakdown.overallAverage ?? 0));
+
+  const isSpeedKick = currentMatch?.category_type === 'speed_kick';
+  const activeForm: 1 | 2 =
+    currentMatch?.forms_count === 2 && currentMatch?.active_form === 2 ? 2 : 1;
+
+  const speedScores = currentMatch?.scores?.speed_kick_scores || {};
+  const activeFormScores =
+    activeForm === 2
+      ? currentMatch?.scores?.form2_scores || {}
+      : currentMatch?.scores?.form1_scores || {};
+
+  const activeFormResult = calculateFormScore(activeFormScores, settings, positions);
+  const matchFinalCalc = currentMatch
+    ? calculateMatchFinalScore(currentMatch, settings, positions)
+    : null;
+
+  const activeSubmittedCount = isSpeedKick
+    ? positions.filter((pos) => Boolean(speedScores[pos])).length
+    : positions.filter((pos) => Boolean(activeFormScores[pos])).length;
+  const allActiveJudgesSubmitted = Boolean(currentMatch) && activeSubmittedCount >= requiredJudgeCount;
+
+  const form1SubmittedCount = !isSpeedKick
+    ? positions.filter((pos) => Boolean(currentMatch?.scores?.form1_scores?.[pos])).length
+    : 0;
+  const bothFormsComplete =
+    Boolean(currentMatch) &&
+    !isSpeedKick &&
+    currentMatch?.forms_count === 2 &&
+    form1SubmittedCount >= requiredJudgeCount &&
+    activeForm === 2 &&
+    allActiveJudgesSubmitted;
+
+  const speedAverage =
+    isSpeedKick && allActiveJudgesSubmitted
+      ? Math.round(
+          ((positions.reduce((sum, pos) => sum + (speedScores[pos]?.total_points || 0), 0) /
+            requiredJudgeCount) +
+            Number.EPSILON) *
+            100
+        ) / 100
+      : null;
+
+  let displayedFinalText = isSpeedKick ? '--.--' : '-.---';
+  let finalScoreSubtitle = currentMatch
+    ? `Menunggu Penilaian Juri (${activeSubmittedCount}/${requiredJudgeCount})`
+    : '';
+
+  if (currentMatch && allActiveJudgesSubmitted) {
+    if (isSpeedKick && speedAverage !== null) {
+      displayedFinalText = `${speedAverage.toFixed(2)}`;
+      finalScoreSubtitle = 'Rata-rata 3 Juri (Poin Speed Kicking)';
+    } else if (bothFormsComplete && matchFinalCalc && matchFinalCalc.finalScore !== null) {
+      displayedFinalText = matchFinalCalc.finalScore.toFixed(3);
+      finalScoreSubtitle = `Form 1: ${(matchFinalCalc.form1Score ?? 0).toFixed(3)} · Form 2: ${(matchFinalCalc.form2Score ?? 0).toFixed(3)}`;
+    } else {
+      displayedFinalText = activeFormResult.averageScore.toFixed(3);
+      finalScoreSubtitle =
+        currentMatch.forms_count === 2
+          ? `Skor Resmi Form ${activeForm} (3/3 Juri)`
+          : 'Nilai Akhir Resmi (3/3 Juri)';
+    }
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col font-sans">
@@ -120,7 +199,7 @@ export default function MonitorPage() {
 
                 <Button variant="outline" size="sm" className="bg-white text-xs" onClick={toggleFullscreen}>
                   <Maximize2 className="w-3.5 h-3.5 mr-1" />
-                  Layar Penuh
+                  {isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
                 </Button>
 
                 <Button 
@@ -153,7 +232,7 @@ export default function MonitorPage() {
                 <div className="overflow-x-auto">
                   {completedMatches.length === 0 ? (
                     <div className="p-12 text-center text-xs text-gray-400">
-                      Belum ada partai selesai di Lapangan {selectedArena}.
+                      Belum ada partai selesai dinilai oleh seluruh juri di Lapangan {selectedArena}.
                     </div>
                   ) : (
                     <table className="w-full text-xs text-left">
@@ -171,7 +250,7 @@ export default function MonitorPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100 bg-white">
-                        {completedMatches.map((m, idx) => (
+                        {completedMatches.map(({ match: m, breakdown }, idx) => (
                           <tr key={m.id} className="hover:bg-gray-50">
                             <td className="px-4 py-3 font-black text-sm">
                               {idx === 0 && <span className="text-amber-500">🥇 #1</span>}
@@ -188,10 +267,26 @@ export default function MonitorPage() {
                             </td>
                             <td className="px-4 py-3 text-gray-600">{m.athlete?.contingent} ({m.athlete?.province})</td>
                             <td className="px-4 py-3 text-gray-700">{m.category_name}</td>
-                            <td className="px-4 py-3 text-center font-mono">{m.form1_final_score?.toFixed(3) || '-'}</td>
-                            <td className="px-4 py-3 text-center font-mono">{m.form2_final_score?.toFixed(3) || '-'}</td>
+                            <td className="px-4 py-3 text-center font-mono">
+                              {breakdown.isSpeedKick
+                                ? '-'
+                                : breakdown.form1Average !== null
+                                  ? breakdown.form1Average.toFixed(3)
+                                  : '-'}
+                            </td>
+                            <td className="px-4 py-3 text-center font-mono">
+                              {breakdown.isSpeedKick
+                                ? '-'
+                                : breakdown.form2Average !== null
+                                  ? breakdown.form2Average.toFixed(3)
+                                  : '-'}
+                            </td>
                             <td className="px-4 py-3 text-center font-mono font-black text-sm text-[#C8102E]">
-                              {m.final_score?.toFixed(3) || '-'}
+                              {breakdown.overallAverage !== null
+                                ? breakdown.isSpeedKick
+                                  ? `${breakdown.overallAverage.toFixed(2)} pts`
+                                  : breakdown.overallAverage.toFixed(3)
+                                : '-'}
                             </td>
                             <td className="px-4 py-3 text-center">
                               {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 text-[10px]">EMAS</Badge>}
@@ -220,6 +315,7 @@ export default function MonitorPage() {
                       <div>
                         <Badge variant="default" className="bg-[#C8102E] text-[10px] uppercase font-bold mb-1">
                           LAPANGAN {selectedArena} • PARTAI #{currentMatch.match_number}
+                          {!isSpeedKick && currentMatch.forms_count === 2 ? ` • FORM ${activeForm}` : ''}
                         </Badge>
                         <h2 className="text-xl md:text-2xl font-black">{currentMatch.athlete?.name}</h2>
                         {currentMatch.athlete?.athlete2_name && (
@@ -231,18 +327,52 @@ export default function MonitorPage() {
 
                     <div className="text-right">
                       <span className="text-[10px] text-gray-400 font-bold uppercase">NILAI AKHIR RESMI</span>
-                      <div className="text-5xl font-mono font-black text-[#E8384F]">
-                        {currentMatch.final_score !== null && currentMatch.final_score !== undefined
-                          ? currentMatch.final_score.toFixed(3)
-                          : (form1Result.averageScore > 0 ? form1Result.averageScore.toFixed(3) : '0.000')}
+                      <div
+                        className={`text-5xl font-mono font-black ${
+                          allActiveJudgesSubmitted ? 'text-[#E8384F]' : 'text-gray-500'
+                        }`}
+                      >
+                        {displayedFinalText}
                       </div>
+                      <p
+                        className={`text-[11px] font-bold mt-1 ${
+                          allActiveJudgesSubmitted ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {finalScoreSubtitle}
+                      </p>
                     </div>
                   </div>
 
-                  {/* Judges Score Panels */}
-                  <div className={`grid grid-cols-1 sm:grid-cols-2 ${judgesCount === 5 ? 'md:grid-cols-5' : 'md:grid-cols-3'} gap-3`}>
+                  {/* Judges Score Panels (Always J1 - J3) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {positions.map(pos => {
-                      const detail = form1Result.details[pos];
+                      if (isSpeedKick) {
+                        const sk = speedScores[pos];
+                        const totalKicks = sk ? sk.body_kicks + sk.head_kicks + sk.spin_head_kicks : 0;
+                        return (
+                          <div
+                            key={pos}
+                            className="p-4 rounded-2xl border bg-white border-gray-200 text-center shadow-xs space-y-1.5"
+                          >
+                            <div className="flex justify-between items-center text-xs">
+                              <span className="font-bold text-gray-700">{pos}</span>
+                              <Badge variant={sk ? 'success' : 'outline'} className="text-[9px]">
+                                {sk ? 'MASUK' : 'MENUNGGU'}
+                              </Badge>
+                            </div>
+                            <div className="text-3xl font-black font-mono text-gray-900">
+                              {sk ? sk.total_points.toFixed(1) : '--.-'}
+                            </div>
+                            <div className="text-[10px] text-gray-500 pt-1 border-t flex justify-between">
+                              <span>Tendangan: {sk ? totalKicks : '-'}</span>
+                              <span>{sk ? `B:${sk.body_kicks} H:${sk.head_kicks} S:${sk.spin_head_kicks}` : 'Menunggu'}</span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const detail = activeFormResult.details[pos];
                       const scoreVal = detail ? detail.total_score : null;
                       const isCutoff = detail?.is_highest || detail?.is_lowest;
 
@@ -255,8 +385,15 @@ export default function MonitorPage() {
                         >
                           <div className="flex justify-between items-center text-xs">
                             <span className="font-bold text-gray-700">{pos}</span>
-                            {detail?.is_highest && <Badge variant="destructive" className="text-[9px]">MAX (CUT-OFF)</Badge>}
-                            {detail?.is_lowest && <Badge variant="destructive" className="text-[9px]">MIN (CUT-OFF)</Badge>}
+                            {detail?.is_highest ? (
+                              <Badge variant="destructive" className="text-[9px]">MAX (CUT-OFF)</Badge>
+                            ) : detail?.is_lowest ? (
+                              <Badge variant="destructive" className="text-[9px]">MIN (CUT-OFF)</Badge>
+                            ) : (
+                              <Badge variant={detail ? 'success' : 'outline'} className="text-[9px]">
+                                {detail ? 'MASUK' : 'MENUNGGU'}
+                              </Badge>
+                            )}
                           </div>
                           <div className={`text-3xl font-black font-mono ${isCutoff ? 'text-red-600 line-through' : 'text-gray-900'}`}>
                             {scoreVal !== null ? scoreVal.toFixed(2) : '-.--'}
@@ -264,6 +401,9 @@ export default function MonitorPage() {
                           <div className="text-[10px] text-gray-500 pt-1 border-t flex justify-between">
                             <span>Akurasi: {detail ? detail.accuracy.toFixed(2) : '-'}</span>
                             <span>Pres: {detail ? detail.presentation_total.toFixed(2) : '-'}</span>
+                            {detail && detail.gamjeom_penalty > 0 && (
+                              <span className="text-red-600 font-bold">GJ -{detail.gamjeom_penalty.toFixed(1)}</span>
+                            )}
                           </div>
                         </div>
                       );

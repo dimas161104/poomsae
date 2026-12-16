@@ -1,46 +1,127 @@
 import { Match, Athlete, TournamentSettings, ScoreDetail, BracketDrawing } from '@/types/database';
 
+function roundTo2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function roundTo3(value: number): number {
+  return Math.round((value + Number.EPSILON) * 1000) / 1000;
+}
+
 /**
- * Calculate final score for a single form from multiple judges
- * If judges_per_session === 5 and cutoff_high_low === true:
- *   drop the highest and lowest scores, average the middle 3
- *   If all scores are equal, drop two distinct scores so exactly 3 remain counted!
- * Otherwise (e.g. 3 judges):
- *   calculate the straight arithmetic mean
+ * Normalize a single judge's Poomsae ScoreDetail so accuracy, presentation_total,
+ * gamjeom_penalty, and total_score are always 100% mathematically consistent.
+ */
+export function normalizeJudgeScoreDetail(
+  detail: ScoreDetail,
+  settings?: TournamentSettings
+): ScoreDetail {
+  const accuracyBase = settings?.accuracy_base ?? 4.0;
+  const presentationMax = settings?.presentation_max ?? 6.0;
+  const gamjeomUnit = settings?.gamjeom_penalty ?? 0.3;
+
+  const rawAccuracy = Number(detail.accuracy);
+  const accuracy = Number.isFinite(rawAccuracy)
+    ? Math.max(0, Math.min(accuracyBase, roundTo2(rawAccuracy)))
+    : 0;
+
+  const hasComponents =
+    typeof detail.speed_power === 'number' &&
+    Number.isFinite(detail.speed_power) &&
+    typeof detail.rhythm_tempo === 'number' &&
+    Number.isFinite(detail.rhythm_tempo) &&
+    typeof detail.expression_energy === 'number' &&
+    Number.isFinite(detail.expression_energy);
+
+  const rawPresentation = hasComponents
+    ? detail.speed_power + detail.rhythm_tempo + detail.expression_energy
+    : Number(detail.presentation_total);
+  const presentationTotal = Number.isFinite(rawPresentation)
+    ? Math.max(0, Math.min(presentationMax, roundTo2(rawPresentation)))
+    : 0;
+
+  const gamjeomCount =
+    typeof detail.gamjeom_count === 'number' && Number.isFinite(detail.gamjeom_count)
+      ? Math.max(0, Math.round(detail.gamjeom_count))
+      : 0;
+  const rawGamjeomPenalty =
+    typeof detail.gamjeom_count === 'number' && Number.isFinite(detail.gamjeom_count)
+      ? gamjeomCount * gamjeomUnit
+      : Number(detail.gamjeom_penalty) || 0;
+  const gamjeomPenalty = Math.max(0, roundTo2(rawGamjeomPenalty));
+
+  const totalScore = Math.max(
+    0,
+    Math.min(10, roundTo3(accuracy + presentationTotal - gamjeomPenalty))
+  );
+
+  return {
+    ...detail,
+    accuracy,
+    presentation_total: presentationTotal,
+    gamjeom_count: gamjeomCount,
+    gamjeom_penalty: gamjeomPenalty,
+    total_score: totalScore,
+  };
+}
+
+/**
+ * Calculate final score for a single form from multiple judges.
+ * - Optional `allowedPositions` restricts the calculation to specific judge slots (e.g. ['J1', 'J2', 'J3'] on Media).
+ * - If 5+ judges and cutoff_high_low === true: drops the highest and lowest scores and averages the middle 3.
+ * - Otherwise (e.g. 3 judges): calculates the exact arithmetic mean of all counted judges.
  */
 export function calculateFormScore(
   judgeScores: Record<string, ScoreDetail>,
-  settings: TournamentSettings
+  settings: TournamentSettings,
+  allowedPositions?: readonly string[]
 ): {
   averageScore: number;
+  exactAverageScore: number;
   rawAverageScore: number;
+  exactRawAverageScore: number;
   submittedCount: number;
   accuracyAvg: number;
   presentationAvg: number;
   gamjeomTotal: number;
+  gamjeomAvg: number;
   details: Record<string, ScoreDetail & { is_highest?: boolean; is_lowest?: boolean; is_counted?: boolean }>;
 } {
-  const scoreEntries = Object.entries(judgeScores).filter(([, s]) => s && typeof s.total_score === 'number');
-  
+  const allowedSet = allowedPositions
+    ? new Set(allowedPositions.map((p) => p.toUpperCase()))
+    : null;
+
+  const scoreEntries = Object.entries(judgeScores).filter(([key, s]) => {
+    if (!s || typeof s.total_score !== 'number') return false;
+    if (allowedSet && !allowedSet.has(key.toUpperCase())) return false;
+    return true;
+  });
+
   if (scoreEntries.length === 0) {
     return {
       averageScore: 0,
+      exactAverageScore: 0,
       rawAverageScore: 0,
+      exactRawAverageScore: 0,
       submittedCount: 0,
       accuracyAvg: 0,
       presentationAvg: 0,
       gamjeomTotal: 0,
+      gamjeomAvg: 0,
       details: {},
     };
   }
 
-  const scoresWithKeys = scoreEntries.map(([key, s]) => ({
-    key,
-    ...s,
-    is_highest: false,
-    is_lowest: false,
-    is_counted: true,
-  }));
+  const scoresWithKeys = scoreEntries.map(([key, s]) => {
+    const normalized = normalizeJudgeScoreDetail(s, settings);
+    return {
+      key,
+      ...normalized,
+      is_highest: false,
+      is_lowest: false,
+      is_counted: true,
+    };
+  });
 
   // If 5 or more judges and cut-off high-low is enabled
   if (scoresWithKeys.length >= 5 && settings.cutoff_high_low) {
@@ -68,18 +149,21 @@ export function calculateFormScore(
     scoresWithKeys[maxIdx].is_counted = false;
   }
 
-  const counted = scoresWithKeys.filter(s => s.is_counted);
+  const counted = scoresWithKeys.filter((s) => s.is_counted);
   const sumTotal = counted.reduce((acc, s) => acc + s.total_score, 0);
   const sumRawTotal = scoresWithKeys.reduce((acc, s) => acc + s.total_score, 0);
   const sumAccuracy = counted.reduce((acc, s) => acc + s.accuracy, 0);
   const sumPresentation = counted.reduce((acc, s) => acc + s.presentation_total, 0);
+  const sumCountedGamjeom = counted.reduce((acc, s) => acc + (s.gamjeom_penalty || 0), 0);
   const sumGamjeom = scoresWithKeys.reduce((acc, s) => acc + (s.gamjeom_penalty || 0), 0);
 
-  const averageScore = counted.length > 0 ? Math.round((sumTotal / counted.length) * 1000) / 1000 : 0;
-  const rawAverageScore =
-    scoresWithKeys.length > 0 ? Math.round((sumRawTotal / scoresWithKeys.length) * 1000) / 1000 : 0;
-  const accuracyAvg = counted.length > 0 ? Math.round((sumAccuracy / counted.length) * 1000) / 1000 : 0;
-  const presentationAvg = counted.length > 0 ? Math.round((sumPresentation / counted.length) * 1000) / 1000 : 0;
+  const exactAverageScore = counted.length > 0 ? sumTotal / counted.length : 0;
+  const exactRawAverageScore = scoresWithKeys.length > 0 ? sumRawTotal / scoresWithKeys.length : 0;
+  const averageScore = counted.length > 0 ? roundTo3(exactAverageScore) : 0;
+  const rawAverageScore = scoresWithKeys.length > 0 ? roundTo3(exactRawAverageScore) : 0;
+  const accuracyAvg = counted.length > 0 ? roundTo3(sumAccuracy / counted.length) : 0;
+  const presentationAvg = counted.length > 0 ? roundTo3(sumPresentation / counted.length) : 0;
+  const gamjeomAvg = counted.length > 0 ? roundTo3(sumCountedGamjeom / counted.length) : 0;
 
   const resultDetails: Record<string, ScoreDetail & { is_highest?: boolean; is_lowest?: boolean; is_counted?: boolean }> = {};
   for (const s of scoresWithKeys) {
@@ -88,56 +172,67 @@ export function calculateFormScore(
 
   return {
     averageScore,
+    exactAverageScore,
     rawAverageScore,
+    exactRawAverageScore,
     submittedCount: scoresWithKeys.length,
     accuracyAvg,
     presentationAvg,
-    gamjeomTotal: sumGamjeom,
+    gamjeomTotal: roundTo2(sumGamjeom),
+    gamjeomAvg,
     details: resultDetails,
   };
 }
 
 /**
- * Calculate final combined score for a match (supporting 1 or 2 forms).
+ * Calculate final combined score for a match (supporting 1 or 2 forms) without double-rounding.
  * Returns null for any form that has no submitted judge scores yet.
  */
 export function calculateMatchFinalScore(
   match: Match,
-  settings: TournamentSettings
+  settings: TournamentSettings,
+  allowedPositions?: readonly string[]
 ): {
   finalScore: number | null;
+  exactFinalScore: number | null;
   form1Score: number | null;
   form2Score: number | null;
   allJudgesAverage: number | null;
 } {
-  const form1Result = calculateFormScore(match.scores?.form1_scores || {}, settings);
-  const form2Result = calculateFormScore(match.scores?.form2_scores || {}, settings);
+  const form1Result = calculateFormScore(match.scores?.form1_scores || {}, settings, allowedPositions);
+  const form2Result = calculateFormScore(match.scores?.form2_scores || {}, settings, allowedPositions);
 
-  const form1Score = form1Result.submittedCount > 0 ? form1Result.averageScore : null;
-  const form2Score = form2Result.submittedCount > 0 ? form2Result.averageScore : null;
+  const hasForm1 = form1Result.submittedCount > 0;
+  const hasForm2 = form2Result.submittedCount > 0;
 
+  const form1Score = hasForm1 ? form1Result.averageScore : null;
+  const form2Score = hasForm2 ? form2Result.averageScore : null;
+
+  let exactFinalScore: number | null = null;
   let finalScore: number | null = null;
-  if (form1Score !== null && form2Score !== null) {
-    finalScore = Math.round(((form1Score + form2Score) / 2) * 1000) / 1000;
-  } else if (form1Score !== null) {
+  if (hasForm1 && hasForm2) {
+    exactFinalScore = (form1Result.exactAverageScore + form2Result.exactAverageScore) / 2;
+    finalScore = roundTo3(exactFinalScore);
+  } else if (hasForm1) {
+    exactFinalScore = form1Result.exactAverageScore;
     finalScore = form1Score;
-  } else if (form2Score !== null) {
+  } else if (hasForm2) {
+    exactFinalScore = form2Result.exactAverageScore;
     finalScore = form2Score;
   }
 
-  const rawF1 = form1Result.submittedCount > 0 ? form1Result.rawAverageScore : null;
-  const rawF2 = form2Result.submittedCount > 0 ? form2Result.rawAverageScore : null;
   let allJudgesAverage: number | null = null;
-  if (rawF1 !== null && rawF2 !== null) {
-    allJudgesAverage = Math.round(((rawF1 + rawF2) / 2) * 1000) / 1000;
-  } else if (rawF1 !== null) {
-    allJudgesAverage = rawF1;
-  } else if (rawF2 !== null) {
-    allJudgesAverage = rawF2;
+  if (hasForm1 && hasForm2) {
+    allJudgesAverage = roundTo3((form1Result.exactRawAverageScore + form2Result.exactRawAverageScore) / 2);
+  } else if (hasForm1) {
+    allJudgesAverage = form1Result.rawAverageScore;
+  } else if (hasForm2) {
+    allJudgesAverage = form2Result.rawAverageScore;
   }
 
   return {
     finalScore,
+    exactFinalScore,
     form1Score,
     form2Score,
     allJudgesAverage,
@@ -170,28 +265,45 @@ export interface MatchJudgeBreakdown {
  */
 export function getMatchJudgeScoreBreakdown(
   match: Match,
-  settings?: TournamentSettings
+  settings?: TournamentSettings,
+  allowedPositions?: readonly string[]
 ): MatchJudgeBreakdown {
   const isSpeedKick = match.category_type === 'speed_kick';
   const f1Map = match.scores?.form1_scores || {};
   const f2Map = match.scores?.form2_scores || {};
   const skMap = match.scores?.speed_kick_scores || {};
 
-  const configuredCount = settings?.judges_per_session === 5 ? 5 : 3;
-  const allKeys = isSpeedKick
-    ? Object.keys(skMap)
-    : Array.from(new Set([...Object.keys(f1Map), ...Object.keys(f2Map)]));
-  const maxSubmittedIdx = allKeys.reduce((max, pos) => {
-    const num = parseInt(pos.replace(/^J/i, ''), 10);
-    return Number.isFinite(num) ? Math.max(max, num) : max;
-  }, 0);
-  const judgeSlotsCount = Math.max(configuredCount, maxSubmittedIdx > 3 ? 5 : maxSubmittedIdx);
-  const positions = Array.from({ length: judgeSlotsCount }, (_, i) => `J${i + 1}`);
+  let positions: string[];
+  if (allowedPositions && allowedPositions.length > 0) {
+    positions = [...allowedPositions];
+  } else {
+    const configuredCount = settings?.judges_per_session === 5 ? 5 : 3;
+    const allKeys = isSpeedKick
+      ? Object.keys(skMap)
+      : Array.from(new Set([...Object.keys(f1Map), ...Object.keys(f2Map)]));
+    const maxSubmittedIdx = allKeys.reduce((max, pos) => {
+      const num = parseInt(pos.replace(/^J/i, ''), 10);
+      return Number.isFinite(num) ? Math.max(max, num) : max;
+    }, 0);
+    const judgeSlotsCount = Math.max(configuredCount, maxSubmittedIdx > 3 ? 5 : maxSubmittedIdx);
+    positions = Array.from({ length: judgeSlotsCount }, (_, i) => `J${i + 1}`);
+  }
+
+  const effectiveSettings: TournamentSettings = settings || ({
+    judges_per_session: positions.length >= 5 ? 5 : 3,
+    cutoff_high_low: true,
+    accuracy_base: 4.0,
+    presentation_max: 6.0,
+    gamjeom_penalty: 0.3,
+  } as TournamentSettings);
+
+  const form1Calc = !isSpeedKick ? calculateFormScore(f1Map, effectiveSettings, positions) : null;
+  const form2Calc = !isSpeedKick ? calculateFormScore(f2Map, effectiveSettings, positions) : null;
 
   const perJudge: JudgeScoreSummaryItem[] = positions.map((pos) => {
     if (isSpeedKick) {
       const sk = skMap[pos];
-      const pts = sk && typeof sk.total_points === 'number' ? sk.total_points : null;
+      const pts = sk && typeof sk.total_points === 'number' ? roundTo2(sk.total_points) : null;
       return {
         position: pos,
         judgeName: sk?.judge_name || null,
@@ -203,13 +315,13 @@ export function getMatchJudgeScoreBreakdown(
       };
     }
 
-    const s1 = f1Map[pos];
-    const s2 = f2Map[pos];
+    const s1 = form1Calc?.details[pos];
+    const s2 = form2Calc?.details[pos];
     const f1Val = s1 && typeof s1.total_score === 'number' ? s1.total_score : null;
     const f2Val = s2 && typeof s2.total_score === 'number' ? s2.total_score : null;
     let combined: number | null = null;
     if (f1Val !== null && f2Val !== null) {
-      combined = Math.round(((f1Val + f2Val) / 2) * 1000) / 1000;
+      combined = roundTo3((f1Val + f2Val) / 2);
     } else if (f1Val !== null) {
       combined = f1Val;
     } else if (f2Val !== null) {
@@ -232,11 +344,10 @@ export function getMatchJudgeScoreBreakdown(
   if (isSpeedKick) {
     const computedAvg =
       submittedJudges.length > 0
-        ? Math.round(
-            (submittedJudges.reduce((acc, j) => acc + (j.speedKickPoints ?? 0), 0) /
-              submittedJudges.length) *
-              100
-          ) / 100
+        ? roundTo2(
+            submittedJudges.reduce((acc, j) => acc + (j.speedKickPoints ?? 0), 0) /
+              submittedJudges.length
+          )
         : match.speed_kick_total_points ?? match.final_score ?? null;
 
     return {
@@ -250,34 +361,18 @@ export function getMatchJudgeScoreBreakdown(
     };
   }
 
-  const f1Vals = perJudge.map((j) => j.form1Score).filter((v): v is number => v !== null);
-  const f2Vals = perJudge.map((j) => j.form2Score).filter((v): v is number => v !== null);
+  const matchCalc = calculateMatchFinalScore(match, effectiveSettings, positions);
+  const hasAnyLiveScore = (form1Calc?.submittedCount ?? 0) > 0 || (form2Calc?.submittedCount ?? 0) > 0;
 
-  const form1Average =
-    match.form1_final_score !== null && match.form1_final_score !== undefined && f1Vals.length > 0
-      ? match.form1_final_score
-      : f1Vals.length > 0
-        ? Math.round((f1Vals.reduce((a, b) => a + b, 0) / f1Vals.length) * 1000) / 1000
-        : null;
-
-  const form2Average =
-    match.form2_final_score !== null && match.form2_final_score !== undefined && f2Vals.length > 0
-      ? match.form2_final_score
-      : f2Vals.length > 0
-        ? Math.round((f2Vals.reduce((a, b) => a + b, 0) / f2Vals.length) * 1000) / 1000
-        : null;
-
-  let overallAverage: number | null =
-    match.final_score !== null && match.final_score !== undefined ? match.final_score : null;
-  if (overallAverage === null) {
-    if (form1Average !== null && form2Average !== null) {
-      overallAverage = Math.round(((form1Average + form2Average) / 2) * 1000) / 1000;
-    } else if (form1Average !== null) {
-      overallAverage = form1Average;
-    } else if (form2Average !== null) {
-      overallAverage = form2Average;
-    }
-  }
+  const form1Average = hasAnyLiveScore
+    ? matchCalc.form1Score
+    : match.form1_final_score ?? null;
+  const form2Average = hasAnyLiveScore
+    ? matchCalc.form2Score
+    : match.form2_final_score ?? null;
+  const overallAverage = hasAnyLiveScore
+    ? matchCalc.finalScore
+    : match.final_score ?? null;
 
   return {
     isSpeedKick: false,
