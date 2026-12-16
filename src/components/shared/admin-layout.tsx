@@ -22,6 +22,8 @@ import {
   ArrowLeft,
   Menu,
   X,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import { clearAllSessions } from '@/lib/session';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
@@ -35,9 +37,11 @@ interface MenuItem {
 
 const adminMenuItems: MenuItem[] = [
   { href: '/admin', label: 'Pengaturan Sistem', icon: Settings },
+  { href: '/admin?tab=pendaftaran', label: 'Pendaftaran Atlet', icon: UserPlus },
   { href: '/admin?tab=verifikasi', label: 'Verifikasi Atlet', icon: Shield },
   { href: '/admin?tab=wasit', label: 'Database Wasit & User', icon: Database },
-  { href: '/admin?tab=bracket', label: 'Bagan & Cut-Off', icon: GitBranch },
+  { href: '/admin?tab=bracket', label: 'Bagan Prestasi & Cut-Off', icon: GitBranch },
+  { href: '/admin?tab=pemula', label: 'Bagan Pemula', icon: Users },
   { href: '/admin?tab=rekap', label: 'Rekap & Ekspor', icon: BarChart3 },
   { href: '/media', label: 'Layar Proyektor Media', icon: Monitor },
   { href: '/monitor', label: 'Klasemen Publik', icon: Trophy },
@@ -310,9 +314,11 @@ export function AdminTopbar({
           <span className="hidden sm:inline">Beranda</span>
         </Link>
 
-        <span className="font-black text-gray-900 text-xs sm:text-base truncate min-w-0">
-          {title || 'Pusat Kendali Kejuaraan'}
-        </span>
+        {title ? (
+          <span className="font-black text-gray-900 text-xs sm:text-base truncate min-w-0">
+            {title}
+          </span>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">

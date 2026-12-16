@@ -185,12 +185,20 @@ export default function JudgeStationPage() {
   const [spinHeadKicks, setSpinHeadKicks] = useState<number>(1);
   const [speedKickHistory, setSpeedKickHistory] = useState<string[]>([]);
 
-  // Submission State
-  const [isSubmitted, setIsSubmitted] = useState<boolean>(false);
+  // Submission State (tracked per form so Form 1 submission never corrupts or locks Form 2)
+  const [isForm1Submitted, setIsForm1Submitted] = useState<boolean>(false);
+  const [isForm2Submitted, setIsForm2Submitted] = useState<boolean>(false);
+  const [isSpeedKickSubmitted, setIsSpeedKickSubmitted] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   const [hasEvaluatedForm2, setHasEvaluatedForm2] = useState<boolean>(false);
+  const isSubmitted =
+    mode === 'speed_kick'
+      ? isSpeedKickSubmitted
+      : activeFormTab === 2
+        ? isForm2Submitted
+        : isForm1Submitted;
 
   // Sync with judge session on mount & reconnect cloud session silently via saved Kode Juri + PIN
   useEffect(() => {
@@ -282,7 +290,16 @@ export default function JudgeStationPage() {
           }
         }
 
-        // If match or judge position changed, reset or load this judge's score
+        const existingForm1 = current.scores?.form1_scores?.[judgePosition];
+        const existingForm2 = current.scores?.form2_scores?.[judgePosition];
+        const existingSpeedKick = current.scores?.speed_kick_scores?.[judgePosition];
+
+        // Keep per-form cloud submission status live-synced with Firestore
+        setIsForm1Submitted(Boolean(existingForm1));
+        setIsForm2Submitted(Boolean(existingForm2));
+        setIsSpeedKickSubmitted(Boolean(existingSpeedKick));
+
+        // If match or judge position changed, reset or load this judge's saved scores
         const matchContextKey = `${current.id}::${judgePosition}`;
         if (prevMatchContextRef.current !== matchContextKey) {
           prevMatchContextRef.current = matchContextKey;
@@ -290,11 +307,7 @@ export default function JudgeStationPage() {
           setActiveFormTab(current.active_form === 2 ? 2 : 1);
           setSubmitNotice(null);
 
-          const existingForm1 = current.scores?.form1_scores?.[judgePosition];
-          const existingSpeedKick = current.scores?.speed_kick_scores?.[judgePosition];
-
           if (existingForm1) {
-            setIsSubmitted(true);
             setAccuracy1(existingForm1.accuracy);
             setMinorCount1(existingForm1.minor_deductions);
             setMajorCount1(existingForm1.major_deductions);
@@ -302,14 +315,8 @@ export default function JudgeStationPage() {
             setRhythmTempo1(existingForm1.rhythm_tempo);
             setExpression1(existingForm1.expression_energy);
             setGamjeomCount1(existingForm1.gamjeom_count);
-          } else if (existingSpeedKick) {
-            setIsSubmitted(true);
-            setBodyKicks(existingSpeedKick.body_kicks);
-            setHeadKicks(existingSpeedKick.head_kicks);
-            setSpinHeadKicks(existingSpeedKick.spin_head_kicks);
+            setHistory1([]);
           } else {
-            // Fresh score state for new match
-            setIsSubmitted(false);
             setAccuracy1(4.00);
             setMinorCount1(0);
             setMajorCount1(0);
@@ -318,7 +325,19 @@ export default function JudgeStationPage() {
             setExpression1(2.00);
             setGamjeomCount1(0);
             setHistory1([]);
+          }
 
+          if (existingForm2) {
+            setAccuracy2(existingForm2.accuracy);
+            setMinorCount2(existingForm2.minor_deductions);
+            setMajorCount2(existingForm2.major_deductions);
+            setSpeedPower2(existingForm2.speed_power);
+            setRhythmTempo2(existingForm2.rhythm_tempo);
+            setExpression2(existingForm2.expression_energy);
+            setGamjeomCount2(existingForm2.gamjeom_count);
+            setHistory2([]);
+            setHasEvaluatedForm2(true);
+          } else {
             setAccuracy2(4.00);
             setMinorCount2(0);
             setMajorCount2(0);
@@ -327,20 +346,29 @@ export default function JudgeStationPage() {
             setExpression2(2.00);
             setGamjeomCount2(0);
             setHistory2([]);
+            setHasEvaluatedForm2(current.active_form === 2);
+          }
 
+          if (existingSpeedKick) {
+            setBodyKicks(existingSpeedKick.body_kicks);
+            setHeadKicks(existingSpeedKick.head_kicks);
+            setSpinHeadKicks(existingSpeedKick.spin_head_kicks);
+            setSpeedKickHistory([]);
+          } else {
             setBodyKicks(0);
             setHeadKicks(0);
             setSpinHeadKicks(0);
             setSpeedKickHistory([]);
-            setHasEvaluatedForm2(false);
+          }
 
-            // Check draft recovery from localStorage
+          // Check draft recovery from localStorage only for unscored forms
+          if (!existingForm1 || !existingForm2 || !existingSpeedKick) {
             try {
               const draftKey = `poomsae_draft_${current.id}_${judgePosition}`;
               const savedDraft = localStorage.getItem(draftKey);
               if (savedDraft) {
                 const parsed = JSON.parse(savedDraft);
-                if (parsed.form1) {
+                if (!existingForm1 && parsed.form1) {
                   setAccuracy1(parsed.form1.accuracy ?? 4.00);
                   setMinorCount1(parsed.form1.minorCount ?? 0);
                   setMajorCount1(parsed.form1.majorCount ?? 0);
@@ -349,7 +377,7 @@ export default function JudgeStationPage() {
                   setExpression1(parsed.form1.expression ?? 2.00);
                   setGamjeomCount1(parsed.form1.gamjeomCount ?? 0);
                 }
-                if (parsed.form2) {
+                if (!existingForm2 && parsed.form2) {
                   setAccuracy2(parsed.form2.accuracy ?? 4.00);
                   setMinorCount2(parsed.form2.minorCount ?? 0);
                   setMajorCount2(parsed.form2.majorCount ?? 0);
@@ -359,7 +387,7 @@ export default function JudgeStationPage() {
                   setGamjeomCount2(parsed.form2.gamjeomCount ?? 0);
                   setHasEvaluatedForm2(Boolean(parsed.hasEvaluatedForm2));
                 }
-                if (parsed.speedKick) {
+                if (!existingSpeedKick && parsed.speedKick) {
                   setBodyKicks(parsed.speedKick.bodyKicks ?? 0);
                   setHeadKicks(parsed.speedKick.headKicks ?? 0);
                   setSpinHeadKicks(parsed.speedKick.spinHeadKicks ?? 0);
@@ -370,6 +398,10 @@ export default function JudgeStationPage() {
             }
           }
         }
+      } else {
+        setIsForm1Submitted(false);
+        setIsForm2Submitted(false);
+        setIsSpeedKickSubmitted(false);
       }
     };
 
@@ -616,25 +648,32 @@ export default function JudgeStationPage() {
       let result;
 
       if (mode === 'poomsae') {
-        const form1Payload = {
-          judge_id: judgePosition,
-          judge_position: judgePosition,
-          judge_name: judgeName,
-          accuracy: accuracy1,
-          minor_deductions: minorCount1,
-          major_deductions: majorCount1,
-          speed_power: speedPower1,
-          rhythm_tempo: rhythmTempo1,
-          expression_energy: expression1,
-          presentation_total: Math.min(6.0, speedPower1 + rhythmTempo1 + expression1),
-          gamjeom_count: gamjeomCount1,
-          gamjeom_penalty: gamjeomCount1 * 0.30,
-          total_score: form1Score,
-          submitted_at: submittedAt,
-        };
+        const submitForm1 = !isForm1Submitted && (activeFormTab === 1 || formsCount === 1);
+        const submitForm2 =
+          formsCount === 2 && !isForm2Submitted && (activeFormTab === 2 || hasEvaluatedForm2);
+
+        const form1Payload =
+          submitForm1 || (!submitForm1 && !submitForm2 && activeFormTab === 1)
+            ? {
+                judge_id: judgePosition,
+                judge_position: judgePosition,
+                judge_name: judgeName,
+                accuracy: accuracy1,
+                minor_deductions: minorCount1,
+                major_deductions: majorCount1,
+                speed_power: speedPower1,
+                rhythm_tempo: rhythmTempo1,
+                expression_energy: expression1,
+                presentation_total: Math.min(6.0, speedPower1 + rhythmTempo1 + expression1),
+                gamjeom_count: gamjeomCount1,
+                gamjeom_penalty: gamjeomCount1 * 0.30,
+                total_score: form1Score,
+                submitted_at: submittedAt,
+              }
+            : undefined;
 
         const form2Payload =
-          formsCount === 2
+          submitForm2 || (!submitForm1 && !submitForm2 && activeFormTab === 2 && formsCount === 2)
             ? {
                 judge_id: judgePosition,
                 judge_position: judgePosition,
@@ -657,6 +696,18 @@ export default function JudgeStationPage() {
           form1: form1Payload,
           form2: form2Payload,
         });
+
+        if (result && !result.syncedToCloud) {
+          setSubmitNotice(
+            result.error ||
+              'Nilai belum masuk ke server cloud. Periksa login Kode Juri & koneksi internet lalu klik Kirim Ulang.'
+          );
+          setConfirmOpen(false);
+          return;
+        }
+
+        if (form1Payload) setIsForm1Submitted(true);
+        if (form2Payload) setIsForm2Submitted(true);
       } else {
         // Speed Kick Submit
         result = await dbService.submitSpeedKickScore(activeMatch.id, judgePosition, {
@@ -669,15 +720,17 @@ export default function JudgeStationPage() {
           total_points: speedKickTotal,
           submitted_at: submittedAt,
         });
-      }
 
-      if (result && !result.syncedToCloud) {
-        setSubmitNotice(
-          result.error ||
-            'Nilai belum masuk ke server cloud. Periksa login Kode Juri & koneksi internet lalu klik Kirim Ulang.'
-        );
-        setConfirmOpen(false);
-        return;
+        if (result && !result.syncedToCloud) {
+          setSubmitNotice(
+            result.error ||
+              'Nilai belum masuk ke server cloud. Periksa login Kode Juri & koneksi internet lalu klik Kirim Ulang.'
+          );
+          setConfirmOpen(false);
+          return;
+        }
+
+        setIsSpeedKickSubmitted(true);
       }
 
       // Report this judge's real name to the arena roster so Media Projector displays it live
@@ -689,7 +742,6 @@ export default function JudgeStationPage() {
         localStorage.removeItem(draftKey);
       } catch {}
 
-      setIsSubmitted(true);
       setConfirmOpen(false);
     } finally {
       setIsSubmitting(false);
@@ -745,25 +797,35 @@ export default function JudgeStationPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {/* Warning: Form 2 belum dievaluasi */}
-          {mode === 'poomsae' && formsCount === 2 && !hasEvaluatedForm2 && (
+          {/* Info when sending Form 1 first on a 2-form match */}
+          {mode === 'poomsae' && formsCount === 2 && activeFormTab === 1 && !hasEvaluatedForm2 && !isForm2Submitted && (
             <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
               <div className="text-xs text-amber-800">
-                <p className="font-bold">Peringatan: Form 2 belum dievaluasi!</p>
-                <p>Partai ini memerlukan penilaian 2 gerakan, tapi Anda belum membuka tab Form 2. Nilai Form 2 masih default. Apakah Anda yakin ingin melanjutkan?</p>
+                <p className="font-bold">Mengirim Nilai Form 1</p>
+                <p>Hanya nilai Form 1 yang akan disimpan sekarang. Nilai Form 2 tetap terbuka dan dapat Anda kirim setelah atlet menampilkan gerakan kedua.</p>
               </div>
             </div>
           )}
 
           <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 text-center my-2">
-            <span className="text-[10px] text-gray-500 font-bold uppercase">Nilai Akhir Yang Akan Dikirim</span>
+            <span className="text-[10px] text-gray-500 font-bold uppercase">
+              {mode === 'speed_kick'
+                ? 'Total Poin Yang Akan Dikirim'
+                : formsCount === 2 && !isForm1Submitted && (activeFormTab === 2 || hasEvaluatedForm2)
+                  ? 'Nilai Form 1 & Form 2 Yang Akan Dikirim'
+                  : `Nilai Form ${activeFormTab} Yang Akan Dikirim`}
+            </span>
             <div className="text-3xl md:text-4xl font-black font-mono tabular-nums text-[#C8102E] my-1">
-              {mode === 'poomsae' ? formatScore(finalScoreResult) : speedKickTotal.toFixed(1)}
+              {mode === 'speed_kick'
+                ? speedKickTotal.toFixed(1)
+                : formsCount === 2 && !isForm1Submitted && (activeFormTab === 2 || hasEvaluatedForm2)
+                  ? formatScore(finalScoreResult)
+                  : formatScore(activeFormTab === 2 ? form2Score : form1Score)}
             </div>
-            {mode === 'poomsae' && formsCount === 2 && (
+            {mode === 'poomsae' && formsCount === 2 && (activeFormTab === 2 || hasEvaluatedForm2) && (
               <div className="text-xs text-gray-500 mt-1 space-y-0.5 font-mono tabular-nums">
-                <p>Form 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span></p>
+                <p>Form 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span>{isForm1Submitted ? ' (Tersimpan)' : ''}</p>
                 <p>Form 2: <span className="font-bold text-gray-700">{formatScore(form2Score)}</span></p>
               </div>
             )}
@@ -962,7 +1024,7 @@ export default function JudgeStationPage() {
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  Form 1 ({activeMatch.poomsae_1})
+                  Form 1 ({activeMatch.poomsae_1}){isForm1Submitted ? ' ✓' : ''}
                 </button>
                 <button
                   type="button"
@@ -976,7 +1038,7 @@ export default function JudgeStationPage() {
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  Form 2 ({activeMatch.poomsae_2 || 'Jang 2'})
+                  Form 2 ({activeMatch.poomsae_2 || 'Jang 2'}){isForm2Submitted ? ' ✓' : ''}
                 </button>
               </div>
             )}

@@ -23,7 +23,7 @@ import {
   SpeedKickScoreDetail,
   TournamentSettings,
 } from '@/types/database';
-import { calculateFormScore } from '@/lib/bracket-logic';
+import { calculateFormScore, getMatchJudgeScoreBreakdown } from '@/lib/bracket-logic';
 import { printRecapSheet } from '@/lib/export-utils';
 
 function formatRoundLabel(round?: Match['round']): string {
@@ -549,14 +549,18 @@ export default function MediaProjectorPage() {
                       <th className="py-3 px-4">Nama Atlet</th>
                       <th className="py-3 px-4">Kontingen</th>
                       <th className="py-3 px-4">Kategori</th>
+                      {positions.map((pos) => (
+                        <th key={pos} className="py-3 px-3 text-right">{pos}</th>
+                      ))}
                       <th className="py-3 px-4 text-right">Act 1</th>
                       <th className="py-3 px-4 text-right">Act 2</th>
-                      <th className="py-3 px-4 text-right">Nilai Akhir</th>
+                      <th className="py-3 px-4 text-right">Rata-rata</th>
                     </tr>
                   </thead>
                   <tbody>
                     {completedStandings.map((m, idx) => {
                       const ath = athletesList.find((a) => a.id === m.athlete_id) || m.athlete;
+                      const breakdown = getMatchJudgeScoreBreakdown(m, settings);
                       return (
                         <tr
                           key={m.id}
@@ -578,19 +582,35 @@ export default function MediaProjectorPage() {
                           <td className="py-3 px-4 text-neutral-300">
                             {m.group_name || m.category_name}
                           </td>
+                          {positions.map((pos) => {
+                            const j = breakdown.perJudge.find((item) => item.position === pos);
+                            return (
+                              <td
+                                key={pos}
+                                className="py-3 px-3 text-right font-semibold text-neutral-200 tabular-nums"
+                                title={j?.judgeName || pos}
+                              >
+                                {j && j.hasScore
+                                  ? breakdown.isSpeedKick
+                                    ? (j.speedKickPoints ?? 0).toFixed(1)
+                                    : (j.combinedScore ?? 0).toFixed(2)
+                                  : '-'}
+                              </td>
+                            );
+                          })}
                           <td className="py-3 px-4 text-right font-bold text-[#FF4D4D] tabular-nums">
-                            {m.form1_final_score !== null && m.form1_final_score !== undefined
-                              ? m.form1_final_score.toFixed(2)
+                            {breakdown.form1Average !== null
+                              ? breakdown.form1Average.toFixed(2)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-bold text-[#4D79FF] tabular-nums">
-                            {m.form2_final_score !== null && m.form2_final_score !== undefined
-                              ? m.form2_final_score.toFixed(2)
+                            {breakdown.form2Average !== null
+                              ? breakdown.form2Average.toFixed(2)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-extrabold text-[#1DB900] text-lg tabular-nums">
-                            {m.final_score !== null && m.final_score !== undefined
-                              ? m.final_score.toFixed(2)
+                            {breakdown.overallAverage !== null
+                              ? breakdown.overallAverage.toFixed(2)
                               : '0.00'}
                           </td>
                         </tr>

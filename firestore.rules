@@ -357,6 +357,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBracketDrawing(data, drawId) {
+      return data.id == drawId
+        && isValidId(data.id)
+        && data.class_key is string && data.class_key.size() >= 1 && data.class_key.size() <= 128
+        && data.class_name is string && data.class_name.size() >= 1 && data.class_name.size() <= 160
+        && data.gender is string && data.gender in ['Putra', 'Putri', 'Campuran']
+        && data.age_group is string && data.age_group.size() >= 1 && data.age_group.size() <= 64
+        && data.ordered_athlete_ids is list
+        && data.ordered_athlete_ids.size() >= 1
+        && data.ordered_athlete_ids.size() <= 200
+        && data.ordered_athlete_ids[0] is string
+        && data.ordered_athlete_ids[0].size() >= 1
+        && data.ordered_athlete_ids[0].size() <= 128
+        && data.drawn_at is string && data.drawn_at.size() >= 1 && data.drawn_at.size() <= 64
+        && isValidOptionalString(data, 'drawn_by', 120)
+        && data.draw_count is int && data.draw_count >= 1 && data.draw_count <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidTestDoc(data) {
       return data.keys().hasAll(['pesan', 'createdBy', 'waktu'])
         && data.keys().hasOnly(['pesan', 'createdBy', 'waktu'])
@@ -780,6 +800,37 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['J1', 'J2', 'J3', 'J4', 'J5', 'updated_at', 'updatedAt'])
         && (isActiveJudge() || isAdmin());
       allow delete: if arenaCode in ['A', 'B', 'C', 'D'] && isAdmin();
+    }
+
+    // Official Prestasi Bracket Drawings & Performance Order (/bracket_drawings/{drawId}) — Admin-only writes, non-PII reads
+    match /bracket_drawings/{drawId} {
+      allow get: if isValidId(drawId);
+      allow list: if resource.data.gender in ['Putra', 'Putri', 'Campuran'];
+      allow create: if isAdmin()
+        && isValidId(drawId)
+        && incoming().keys().hasAll([
+          'id', 'class_key', 'class_name', 'gender', 'age_group',
+          'ordered_athlete_ids', 'drawn_at', 'draw_count', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'id', 'class_key', 'class_name', 'gender', 'age_group',
+          'ordered_athlete_ids', 'drawn_at', 'drawn_by', 'draw_count',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidBracketDrawing(incoming(), drawId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(drawId)
+        && isValidBracketDrawing(incoming(), drawId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'class_key', 'class_name', 'gender', 'age_group',
+          'ordered_athlete_ids', 'drawn_at', 'drawn_by', 'draw_count', 'updatedAt'
+        ]);
+      allow delete: if isValidId(drawId) && isAdmin();
     }
   }
 }

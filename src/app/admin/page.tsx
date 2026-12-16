@@ -9,7 +9,7 @@ import {
   RotateCcw, Download, Plus, Trash2, Edit, Save, RefreshCw,
   Video, Eye, Filter, ArrowRight, UserCheck, UserX, Award, Activity,
   GitBranch, Monitor, BarChart3, Search, Play, Pause, Clock, ExternalLink,
-  Upload, FileSpreadsheet, Printer
+  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus
 } from 'lucide-react';
 import { AdminLayout } from '@/components/shared/admin-layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -17,7 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
-import { TournamentSettings, Athlete, Judge, Category, User, Match, CategoryType, AthleteLevel, ParticipationType, SportBranch, BranchFilter } from '@/types/database';
+import { TournamentSettings, Athlete, Judge, Category, User, Match, CategoryType, AthleteLevel, ParticipationType, SportBranch, BranchFilter, BracketDrawing } from '@/types/database';
 import {
   formatScore,
   getYouTubeEmbedUrl,
@@ -32,11 +32,14 @@ import {
   processCutoffAndGenerateFinals,
   processCutoffByPrestasiClass,
   groupPrestasiAthletes,
-  groupPemulaAthletes,
-  determinePemulaMedal,
+  runPrestasiClassDrawing,
+  groupPemulaByClass,
+  evaluatePemulaPoolStandings,
+  getMatchJudgeScoreBreakdown,
   type PrestasiBracketClass,
+  type PemulaBracketClass,
+  type PemulaPoolGroup,
   type PoomsaeStyle,
-  type PoomsaeTypeLabel,
 } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { ImportAthletesModal } from '@/components/shared/import-athletes';
@@ -51,7 +54,7 @@ function AdminContent() {
   const [savingStaffUid, setSavingStaffUid] = useState<string | null>(null);
   const tabParam = searchParams.get('tab');
 
-  const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'verifikasi' | 'wasit' | 'bracket' | 'rekap' | 'reset'>(
+  const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'rekap' | 'reset'>(
     tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings'
   );
 
@@ -59,12 +62,33 @@ function AdminContent() {
     setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings');
   }, [tabParam]);
 
-  const [pemulaGroups, setPemulaGroups] = useState<{ groupName: string; athletes: Athlete[] }[]>([]);
-  const [selectedQueueArena, setSelectedQueueArena] = useState<Record<string, ArenaCode>>({});
   const [prestasiAgeFilter, setPrestasiAgeFilter] = useState<string>('ALL');
   const [prestasiGenderFilter, setPrestasiGenderFilter] = useState<'ALL' | 'Putra' | 'Putri' | 'Campuran'>('ALL');
-  const [prestasiTypeFilter, setPrestasiTypeFilter] = useState<'ALL' | PoomsaeTypeLabel>('ALL');
+  const [prestasiDrawFilter, setPrestasiDrawFilter] = useState<'ALL' | 'DRAWN' | 'UNDRAWN'>('ALL');
   const [selectedPrestasiArena, setSelectedPrestasiArena] = useState<Record<string, ArenaCode>>({});
+  const [drawingClassKey, setDrawingClassKey] = useState<string | null>(null);
+  const [isDrawingAll, setIsDrawingAll] = useState(false);
+  const [resetDrawingTarget, setResetDrawingTarget] = useState<
+    | { mode: 'single'; cls: PrestasiBracketClass; scheduledCount: number }
+    | { mode: 'all'; classes: PrestasiBracketClass[] }
+    | null
+  >(null);
+  const [isResettingDrawing, setIsResettingDrawing] = useState(false);
+
+  // Dedicated Bagan Pemula states
+  const [pemulaPoolSize, setPemulaPoolSize] = useState<3 | 4>(3);
+  const [pemulaAgeFilter, setPemulaAgeFilter] = useState<string>('ALL');
+  const [pemulaGenderFilter, setPemulaGenderFilter] = useState<'ALL' | 'Putra' | 'Putri' | 'Campuran'>('ALL');
+  const [pemulaDrawFilter, setPemulaDrawFilter] = useState<'ALL' | 'DRAWN' | 'UNDRAWN'>('ALL');
+  const [selectedPemulaArena, setSelectedPemulaArena] = useState<Record<string, ArenaCode>>({});
+  const [drawingPemulaClassKey, setDrawingPemulaClassKey] = useState<string | null>(null);
+  const [isDrawingAllPemula, setIsDrawingAllPemula] = useState(false);
+  const [resetPemulaDrawingTarget, setResetPemulaDrawingTarget] = useState<
+    | { mode: 'single'; cls: PemulaBracketClass; scheduledCount: number }
+    | { mode: 'all'; classes: PemulaBracketClass[] }
+    | null
+  >(null);
+  const [isResettingPemulaDrawing, setIsResettingPemulaDrawing] = useState(false);
 
   const [alertMessage, setAlertMessage] = useState('');
   const [isRecapOpen, setIsRecapOpen] = useState(false);
@@ -94,6 +118,9 @@ function AdminContent() {
   const [judges, setJudges] = useState<Judge[]>(dbService.getJudges());
   const [users, setUsers] = useState<User[]>(dbService.getUsers());
   const [matches, setMatches] = useState<Match[]>(dbService.getMatches());
+  const [bracketDrawings, setBracketDrawings] = useState<Record<string, BracketDrawing>>(
+    dbService.getBracketDrawings()
+  );
 
   // Subscribe to dbService
   useEffect(() => {
@@ -106,6 +133,7 @@ function AdminContent() {
       setJudges(dbService.getJudges());
       setUsers(dbService.getUsers());
       setMatches(dbService.getMatches());
+      setBracketDrawings(dbService.getBracketDrawings());
     };
 
     handleSync();
@@ -173,6 +201,11 @@ function AdminContent() {
   const VERIFIKASI_BRANCH_STORAGE_KEY = 'poomsae_verifikasi_branch_filter';
   const [searchAthlete, setSearchAthlete] = useState('');
   const [athleteBranchFilter, setAthleteBranchFilter] = useState<BranchFilter>('all');
+  const [verifikasiCategoryFilter, setVerifikasiCategoryFilter] = useState<string>('ALL');
+  const [verifikasiLevelFilter, setVerifikasiLevelFilter] = useState<string>('ALL');
+  const [verifikasiContingentFilter, setVerifikasiContingentFilter] = useState<string>('ALL');
+  const [verifikasiAgeGroupFilter, setVerifikasiAgeGroupFilter] = useState<string>('ALL');
+  const [verifikasiGenderFilter, setVerifikasiGenderFilter] = useState<string>('ALL');
   const [lastFormBranch, setLastFormBranch] = useState<SportBranch>('poomsae');
   const [searchJudge, setSearchJudge] = useState('');
   const [syncingJudgeCreds, setSyncingJudgeCreds] = useState(false);
@@ -196,15 +229,10 @@ function AdminContent() {
     }
   }, []);
 
-  // Derived active form branch: always synced when a specific branch tab is active
-  const activeFormBranch: SportBranch =
-    athleteBranchFilter === 'speed_kick'
-      ? 'speed_kick'
-      : athleteBranchFilter === 'poomsae'
-        ? 'poomsae'
-        : lastFormBranch;
+  // Active form branch for the dedicated Pendaftaran Atlet tab
+  const activeFormBranch: SportBranch = lastFormBranch;
 
-  // New Athlete state (Cabang aktif berasal dari single source of truth di atas)
+  // New Athlete state (for dedicated Pendaftaran Atlet tab)
   const [newAthlete, setNewAthlete] = useState({
     name: '',
     athlete2_name: '',
@@ -220,14 +248,8 @@ function AdminContent() {
     youtube_url_2: '',
   });
 
-  const handleSelectVerifikasiBranch = (nextBranch: BranchFilter) => {
-    setAthleteBranchFilter(nextBranch);
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(VERIFIKASI_BRANCH_STORAGE_KEY, nextBranch);
-    }
-    if (nextBranch === 'poomsae' || nextBranch === 'speed_kick') {
-      setLastFormBranch(nextBranch);
-    }
+  const handleSelectFormBranch = (nextBranch: SportBranch) => {
+    setLastFormBranch(nextBranch);
     if (nextBranch === 'speed_kick') {
       setNewAthlete((prev) => ({
         ...prev,
@@ -236,7 +258,7 @@ function AdminContent() {
         gender: prev.gender === 'Campuran' ? 'Putra' : prev.gender,
         age_group: prev.age_group === 'Pra-Cadet' ? 'Pra-Cadet A' : prev.age_group,
       }));
-    } else if (nextBranch === 'poomsae') {
+    } else {
       setNewAthlete((prev) => ({
         ...prev,
         age_group:
@@ -245,6 +267,27 @@ function AdminContent() {
             : prev.age_group,
       }));
     }
+  };
+
+  const handleSelectVerifikasiBranch = (nextBranch: BranchFilter) => {
+    setAthleteBranchFilter(nextBranch);
+    setVerifikasiCategoryFilter('ALL');
+    setVerifikasiLevelFilter('ALL');
+    setVerifikasiContingentFilter('ALL');
+    setVerifikasiAgeGroupFilter('ALL');
+    setVerifikasiGenderFilter('ALL');
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(VERIFIKASI_BRANCH_STORAGE_KEY, nextBranch);
+    }
+  };
+
+  const handleResetVerifikasiFilters = () => {
+    setSearchAthlete('');
+    setVerifikasiCategoryFilter('ALL');
+    setVerifikasiLevelFilter('ALL');
+    setVerifikasiContingentFilter('ALL');
+    setVerifikasiAgeGroupFilter('ALL');
+    setVerifikasiGenderFilter('ALL');
   };
 
   // New Judge state
@@ -634,14 +677,109 @@ function AdminContent() {
     );
   };
 
-  // Schedule a single Prestasi Bracket Class into an Arena
+  // Run official random drawing (Urutan Tampil) for a single Prestasi class
+  const handleDrawPrestasiClass = async (cls: PrestasiBracketClass) => {
+    if (cls.athletes.length === 0) return;
+    setDrawingClassKey(cls.key);
+    await new Promise((resolve) => setTimeout(resolve, 480));
+    try {
+      const drawnAthletes = runPrestasiClassDrawing(
+        cls.athletes,
+        cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+      );
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      await dbService.saveBracketDrawing({
+        id: cls.drawId,
+        class_key: cls.key,
+        class_name: cls.className,
+        gender: cls.gender,
+        age_group: cls.ageGroup,
+        ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+        drawn_at: new Date().toISOString(),
+        drawn_by: drawnBy,
+        draw_count: (cls.drawCount || 0) + 1,
+      });
+      setAlertMessage(
+        `Drawing kelas "${cls.className}" selesai! Urutan Tampil resmi (#1 s/d #${drawnAthletes.length}) telah disimpan.`
+      );
+    } finally {
+      setDrawingClassKey(null);
+    }
+  };
+
+  // Run official random drawing for all currently filtered Prestasi classes
+  const handleDrawAllPrestasiClasses = async (classesToDraw: PrestasiBracketClass[]) => {
+    const nonEmpty = classesToDraw.filter((c) => c.athletes.length > 0);
+    if (nonEmpty.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Prestasi yang dapat di-drawing.');
+      return;
+    }
+    setIsDrawingAll(true);
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    try {
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      const nowIso = new Date().toISOString();
+      const drawings: BracketDrawing[] = nonEmpty.map((cls) => {
+        const drawnAthletes = runPrestasiClassDrawing(
+          cls.athletes,
+          cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+        );
+        return {
+          id: cls.drawId,
+          class_key: cls.key,
+          class_name: cls.className,
+          gender: cls.gender,
+          age_group: cls.ageGroup,
+          ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+          drawn_at: nowIso,
+          drawn_by: drawnBy,
+          draw_count: (cls.drawCount || 0) + 1,
+        };
+      });
+      await dbService.saveMultipleBracketDrawings(drawings);
+      setAlertMessage(
+        `Drawing selesai untuk ${drawings.length} kelas Bagan Prestasi! Seluruh Urutan Tampil resmi telah tersimpan.`
+      );
+    } finally {
+      setIsDrawingAll(false);
+    }
+  };
+
+  const handleConfirmResetDrawing = async () => {
+    if (!resetDrawingTarget) return;
+    setIsResettingDrawing(true);
+    try {
+      if (resetDrawingTarget.mode === 'single') {
+        const { cls } = resetDrawingTarget;
+        await dbService.resetBracketDrawing(cls.drawId);
+        setAlertMessage(
+          `Drawing kelas "${cls.className}" berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      } else {
+        const drawnIds = resetDrawingTarget.classes.map((c) => c.drawId);
+        await dbService.resetMultipleBracketDrawings(drawnIds);
+        setAlertMessage(
+          `Drawing untuk ${drawnIds.length} kelas Bagan Prestasi berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      }
+      setResetDrawingTarget(null);
+    } finally {
+      setIsResettingDrawing(false);
+    }
+  };
+
+  // Schedule a single Prestasi Bracket Class into an Arena (strictly honoring Urutan Tampil)
   const handleSchedulePrestasiClass = (cls: PrestasiBracketClass, targetArena: ArenaCode) => {
     const existingAthleteIds = new Set(
       matches
         .filter((m) => m.level === 'prestasi' && m.round === cls.initialRound && m.group_name === cls.className.slice(0, 120))
         .map((m) => m.athlete_id)
     );
-    const toSchedule = cls.athletes.filter((a) => !existingAthleteIds.has(a.id));
+    const toSchedule = cls.athletes
+      .map((ath, orderIdx) => ({ ath, orderNum: orderIdx + 1 }))
+      .filter(({ ath }) => !existingAthleteIds.has(ath.id));
     if (toSchedule.length === 0) {
       setAlertMessage(`Seluruh atlet pada kelas "${cls.className}" sudah terjadwal di babak ${cls.initialRound.toUpperCase()}.`);
       return;
@@ -653,8 +791,9 @@ function AdminContent() {
     const nowIso = new Date().toISOString();
     const isFreestyle = cls.poomsaeStyle === 'Freestyle';
 
-    const newMatches: Match[] = toSchedule.map((ath, idx) => {
+    const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
       currentNum++;
+      const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderNum} • ` : '';
       return {
         id: `match-prestasi-${Date.now()}-${idx}-${ath.id}`,
         match_number: currentNum,
@@ -664,7 +803,7 @@ function AdminContent() {
         category_name: (ath.category_name || cls.className).slice(0, 160),
         category_type: 'prestasi',
         level: 'prestasi',
-        participation_type: cls.participationType,
+        participation_type: ath.participation_type || cls.participationType,
         round: cls.initialRound,
         group_name: cls.className.slice(0, 120),
         forms_count: isFreestyle ? 1 : settings.forms_count,
@@ -673,7 +812,7 @@ function AdminContent() {
         active_form: 1,
         status: 'menunggu',
         is_current: false,
-        operator_notes: `Bagan Prestasi: ${cls.className}`.slice(0, 300),
+        operator_notes: `${notePrefix}Bagan Prestasi: ${cls.className}`.slice(0, 300),
         final_score: null,
         scores: { form1_scores: {}, form2_scores: {} },
         started_at: null,
@@ -685,11 +824,11 @@ function AdminContent() {
 
     dbService.addMatches(newMatches);
     setAlertMessage(
-      `Berhasil menjadwalkan ${newMatches.length} atlet kelas "${cls.className}" (${cls.isDirectFinal ? 'Langsung Final' : 'Penyisihan'}) ke Lapangan ${targetArena}!`
+      `Berhasil menjadwalkan ${newMatches.length} atlet kelas "${cls.className}" (${cls.isDirectFinal ? 'Langsung Final' : 'Penyisihan'}${cls.isDrawn ? ' sesuai Urutan Tampil hasil drawing' : ''}) ke Lapangan ${targetArena}!`
     );
   };
 
-  // Schedule all currently filtered Prestasi Bracket Classes into an Arena
+  // Schedule all currently filtered Prestasi Bracket Classes into an Arena (strictly honoring Urutan Tampil)
   const handleScheduleAllPrestasiClasses = (
     classesToSchedule: PrestasiBracketClass[],
     targetArena: ArenaCode
@@ -714,9 +853,10 @@ function AdminContent() {
       );
       const isFreestyle = cls.poomsaeStyle === 'Freestyle';
 
-      cls.athletes.forEach((ath) => {
+      cls.athletes.forEach((ath, orderIdx) => {
         if (existingIds.has(ath.id)) return;
         currentNum++;
+        const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderIdx + 1} • ` : '';
         newMatches.push({
           id: `match-prestasi-${Date.now()}-${newMatches.length}-${ath.id}`,
           match_number: currentNum,
@@ -726,7 +866,7 @@ function AdminContent() {
           category_name: (ath.category_name || cls.className).slice(0, 160),
           category_type: 'prestasi',
           level: 'prestasi',
-          participation_type: cls.participationType,
+          participation_type: ath.participation_type || cls.participationType,
           round: cls.initialRound,
           group_name: classLabel,
           forms_count: isFreestyle ? 1 : settings.forms_count,
@@ -735,7 +875,7 @@ function AdminContent() {
           active_form: 1,
           status: 'menunggu',
           is_current: false,
-          operator_notes: `Bagan Prestasi: ${cls.className}`.slice(0, 300),
+          operator_notes: `${notePrefix}Bagan Prestasi: ${cls.className}`.slice(0, 300),
           final_score: null,
           scores: { form1_scores: {}, form2_scores: {} },
           started_at: null,
@@ -753,122 +893,532 @@ function AdminContent() {
 
     dbService.addMatches(newMatches);
     setAlertMessage(
-      `Berhasil menjadwalkan ${newMatches.length} partai dari ${classesToSchedule.length} kelas Bagan Prestasi ke Lapangan ${targetArena}!`
+      `Berhasil menjadwalkan ${newMatches.length} partai dari ${classesToSchedule.length} kelas Bagan Prestasi ke Lapangan ${targetArena} sesuai Urutan Tampil!`
     );
   };
 
-  // Queue Athlete to Arena Match
-  const handleQueueAthlete = (athlete: Athlete, arena: ArenaCode) => {
-    const arenaMatches = matches.filter(m => m.arena_code === arena);
-    const baseNumber = arena === 'A' ? 100 : arena === 'B' ? 200 : arena === 'C' ? 300 : 400;
-    const maxMatchNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
-    const newMatchNum = maxMatchNum + 1;
-
-    const newMatch: Match = {
-      id: `match-${Date.now()}-${athlete.id}`,
-      match_number: newMatchNum,
-      arena_code: arena,
-      athlete_id: athlete.id,
-      athlete,
-      category_name: athlete.category_name || '',
-      category_type: athlete.category_type,
-      level: athlete.level,
-      participation_type: athlete.participation_type,
-      round: athlete.level === 'pemula' ? 'final' : 'penyisihan',
-      forms_count: athlete.category_type === 'speed_kick' ? 1 : settings.forms_count,
-      poomsae_1: athlete.category_type === 'speed_kick' ? 'Speed Kicking 60 Detik' : 'Taegeuk 1 Jang',
-      poomsae_2: (athlete.category_type === 'speed_kick' || settings.forms_count === 1) ? undefined : 'Taegeuk 2 Jang',
-      active_form: 1,
-      status: 'menunggu',
-      is_current: false,
-      operator_notes: `Dijadwalkan oleh Admin`,
-      final_score: null,
-      scores: { form1_scores: {}, form2_scores: {} },
-      started_at: null,
-      completed_at: null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    dbService.addMatches([newMatch]);
-    setAlertMessage(`Atlet "${athlete.name}" berhasil dimasukkan ke antrean Partai #${newMatchNum} Lapangan ${arena}!`);
+  // Run official random drawing for a single Pemula class (shuffles athletes & regenerates pools)
+  const handleDrawPemulaClass = async (cls: PemulaBracketClass) => {
+    if (cls.athletes.length === 0) return;
+    setDrawingPemulaClassKey(cls.key);
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    try {
+      const drawnAthletes = runPrestasiClassDrawing(
+        cls.athletes,
+        cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+      );
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      await dbService.saveBracketDrawing({
+        id: cls.drawId,
+        class_key: cls.key,
+        class_name: `Pemula • ${cls.className}`,
+        gender: cls.gender,
+        age_group: cls.ageGroup,
+        ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+        drawn_at: new Date().toISOString(),
+        drawn_by: drawnBy,
+        draw_count: (cls.drawCount || 0) + 1,
+      });
+      setAlertMessage(
+        `Drawing Bagan Pemula "${cls.className}" selesai! Urutan pool resmi (${cls.pools.length} pool, ${drawnAthletes.length} atlet) telah disimpan.`
+      );
+    } finally {
+      setDrawingPemulaClassKey(null);
+    }
   };
 
-  // Group Pemula / Festival Athletes into Pools of 3
-  const handleGeneratePemulaPools = () => {
-    const pemulaAthletes = athletes.filter(a => a.level === 'pemula' || a.category_type === 'festival');
-    if (pemulaAthletes.length === 0) {
-      setAlertMessage('Tidak ditemukan atlet berkategori Festival atau tingkatan Pemula.');
+  // Run official random drawing for all currently filtered Pemula classes
+  const handleDrawAllPemulaClasses = async (classesToDraw: PemulaBracketClass[]) => {
+    const nonEmpty = classesToDraw.filter((c) => c.athletes.length > 0);
+    if (nonEmpty.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Pemula yang dapat di-drawing.');
       return;
     }
-    const groups = groupPemulaAthletes(pemulaAthletes);
-    setPemulaGroups(groups);
-    setAlertMessage(`Berhasil membentuk ${groups.length} pool grup untuk ${pemulaAthletes.length} atlet Pemula/Festival!`);
+    setIsDrawingAllPemula(true);
+    await new Promise((resolve) => setTimeout(resolve, 550));
+    try {
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin';
+      const nowIso = new Date().toISOString();
+      const drawings: BracketDrawing[] = nonEmpty.map((cls) => {
+        const drawnAthletes = runPrestasiClassDrawing(
+          cls.athletes,
+          cls.isDrawn ? cls.athletes.map((a) => a.id) : undefined
+        );
+        return {
+          id: cls.drawId,
+          class_key: cls.key,
+          class_name: `Pemula • ${cls.className}`,
+          gender: cls.gender,
+          age_group: cls.ageGroup,
+          ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+          drawn_at: nowIso,
+          drawn_by: drawnBy,
+          draw_count: (cls.drawCount || 0) + 1,
+        };
+      });
+      await dbService.saveMultipleBracketDrawings(drawings);
+      setAlertMessage(
+        `Drawing selesai untuk ${drawings.length} kelas Bagan Pemula! Seluruh komposisi Pool & Urutan Tampil resmi telah tersimpan.`
+      );
+    } finally {
+      setIsDrawingAllPemula(false);
+    }
   };
 
-  // Schedule all Pemula groups into Arena matches
-  const handleSchedulePemulaPools = (targetArena: ArenaCode) => {
-    if (pemulaGroups.length === 0) return;
-    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
-    const arenaMatches = matches.filter(m => m.arena_code === targetArena);
-    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+  // Confirm reset (cancel) drawing for single or multiple Pemula classes
+  const handleConfirmResetPemulaDrawing = async () => {
+    if (!resetPemulaDrawingTarget) return;
+    setIsResettingPemulaDrawing(true);
+    try {
+      if (resetPemulaDrawingTarget.mode === 'single') {
+        const { cls } = resetPemulaDrawingTarget;
+        await dbService.resetBracketDrawing(cls.drawId);
+        setAlertMessage(
+          `Drawing Bagan Pemula "${cls.className}" berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      } else {
+        const drawnIds = resetPemulaDrawingTarget.classes.map((c) => c.drawId);
+        await dbService.resetMultipleBracketDrawings(drawnIds);
+        setAlertMessage(
+          `Drawing untuk ${drawnIds.length} kelas Bagan Pemula berhasil dibatalkan dan dikembalikan ke urutan abjad.`
+        );
+      }
+      setResetPemulaDrawingTarget(null);
+    } finally {
+      setIsResettingPemulaDrawing(false);
+    }
+  };
 
+  // Schedule a single Pemula pool into an Arena
+  const handleScheduleSinglePemulaPool = (
+    cls: PemulaBracketClass,
+    pool: PemulaPoolGroup,
+    targetArena: ArenaCode
+  ) => {
+    const existingPemulaAthleteIds = new Set(
+      matches
+        .filter((m) => (m.level === 'pemula' || m.category_type === 'festival') && m.category_type !== 'speed_kick')
+        .map((m) => m.athlete_id)
+    );
+    const toSchedule = pool.athletes
+      .map((ath, idx) => ({ ath, orderNum: idx + 1 }))
+      .filter(({ ath }) => !existingPemulaAthleteIds.has(ath.id));
+
+    if (toSchedule.length === 0) {
+      setAlertMessage(`Seluruh atlet pada ${pool.groupName} sudah terjadwal di lapangan.`);
+      return;
+    }
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+
+    const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
+      currentNum++;
+      return {
+        id: `match-pemula-${Date.now()}-${idx}-${ath.id}`,
+        match_number: currentNum,
+        arena_code: targetArena,
+        athlete_id: ath.id,
+        athlete: ath,
+        category_name: (ath.category_name || `Poomsae Pemula • ${cls.className}`).slice(0, 160),
+        category_type: 'festival',
+        level: 'pemula',
+        participation_type: ath.participation_type || cls.participationType,
+        round: 'final',
+        group_name: pool.groupName.slice(0, 120),
+        forms_count: settings.forms_count,
+        poomsae_1: 'Taegeuk 1 Jang',
+        poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
+        active_form: 1,
+        status: 'menunggu',
+        is_current: false,
+        operator_notes: `${pool.groupName} • Urutan #${orderNum} • Perebutan Medali`.slice(0, 300),
+        final_score: null,
+        scores: { form1_scores: {}, form2_scores: {} },
+        started_at: null,
+        completed_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+    });
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} atlet dari ${pool.groupName} ke Lapangan ${targetArena}!`
+    );
+  };
+
+  // Schedule all pools of a single Pemula class into an Arena
+  const handleSchedulePemulaClass = (cls: PemulaBracketClass, targetArena: ArenaCode) => {
+    const existingPemulaAthleteIds = new Set(
+      matches
+        .filter((m) => (m.level === 'pemula' || m.category_type === 'festival') && m.category_type !== 'speed_kick')
+        .map((m) => m.athlete_id)
+    );
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
     const newMatches: Match[] = [];
-    pemulaGroups.forEach(grp => {
-      grp.athletes.forEach(ath => {
+
+    cls.pools.forEach((pool) => {
+      pool.athletes.forEach((ath, orderIdx) => {
+        if (existingPemulaAthleteIds.has(ath.id)) return;
         currentNum++;
         newMatches.push({
-          id: `match-pemula-${grp.groupName}-${ath.id}-${Date.now()}`,
+          id: `match-pemula-${Date.now()}-${newMatches.length}-${ath.id}`,
           match_number: currentNum,
           arena_code: targetArena,
           athlete_id: ath.id,
           athlete: ath,
-          category_name: ath.category_name || '',
-          category_type: ath.category_type,
-          level: ath.level,
-          participation_type: ath.participation_type,
+          category_name: (ath.category_name || `Poomsae Pemula • ${cls.className}`).slice(0, 160),
+          category_type: 'festival',
+          level: 'pemula',
+          participation_type: ath.participation_type || cls.participationType,
           round: 'final',
-          forms_count: ath.category_type === 'speed_kick' ? 1 : settings.forms_count,
-          poomsae_1: ath.category_type === 'speed_kick' ? 'Speed Kicking 60 Detik' : 'Taegeuk 1 Jang',
-          poomsae_2: undefined,
+          group_name: pool.groupName.slice(0, 120),
+          forms_count: settings.forms_count,
+          poomsae_1: 'Taegeuk 1 Jang',
+          poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
           active_form: 1,
           status: 'menunggu',
           is_current: false,
-          operator_notes: `${grp.groupName} - Perebutan Medali`,
+          operator_notes: `${pool.groupName} • Urutan #${orderIdx + 1} • Perebutan Medali`.slice(0, 300),
           final_score: null,
           scores: { form1_scores: {}, form2_scores: {} },
           started_at: null,
           completed_at: null,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
+          created_at: nowIso,
+          updated_at: nowIso,
         });
       });
     });
 
+    if (newMatches.length === 0) {
+      setAlertMessage(`Seluruh atlet pada kelas Pemula "${cls.className}" sudah terjadwal sebelumnya.`);
+      return;
+    }
+
     dbService.addMatches(newMatches);
-    setAlertMessage(`Berhasil menjadwalkan ${newMatches.length} partai untuk seluruh grup Pemula ke Lapangan ${targetArena}!`);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} atlet (${cls.pools.length} pool) kelas Pemula "${cls.className}" ke Lapangan ${targetArena}!`
+    );
+  };
+
+  // Schedule all currently filtered Pemula classes & pools into an Arena
+  const handleScheduleAllPemulaClasses = (
+    classesToSchedule: PemulaBracketClass[],
+    targetArena: ArenaCode
+  ) => {
+    if (classesToSchedule.length === 0) {
+      setAlertMessage('Tidak ada kelas Bagan Pemula yang dapat dijadwalkan.');
+      return;
+    }
+
+    const existingPemulaAthleteIds = new Set(
+      matches
+        .filter((m) => (m.level === 'pemula' || m.category_type === 'festival') && m.category_type !== 'speed_kick')
+        .map((m) => m.athlete_id)
+    );
+
+    const baseNumber = targetArena === 'A' ? 100 : targetArena === 'B' ? 200 : targetArena === 'C' ? 300 : 400;
+    const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
+    let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
+    const nowIso = new Date().toISOString();
+    const newMatches: Match[] = [];
+
+    classesToSchedule.forEach((cls) => {
+      cls.pools.forEach((pool) => {
+        pool.athletes.forEach((ath, orderIdx) => {
+          if (existingPemulaAthleteIds.has(ath.id)) return;
+          existingPemulaAthleteIds.add(ath.id);
+          currentNum++;
+          newMatches.push({
+            id: `match-pemula-${Date.now()}-${newMatches.length}-${ath.id}`,
+            match_number: currentNum,
+            arena_code: targetArena,
+            athlete_id: ath.id,
+            athlete: ath,
+            category_name: (ath.category_name || `Poomsae Pemula • ${cls.className}`).slice(0, 160),
+            category_type: 'festival',
+            level: 'pemula',
+            participation_type: ath.participation_type || cls.participationType,
+            round: 'final',
+            group_name: pool.groupName.slice(0, 120),
+            forms_count: settings.forms_count,
+            poomsae_1: 'Taegeuk 1 Jang',
+            poomsae_2: settings.forms_count === 2 ? 'Taegeuk 2 Jang' : undefined,
+            active_form: 1,
+            status: 'menunggu',
+            is_current: false,
+            operator_notes: `${pool.groupName} • Urutan #${orderIdx + 1} • Perebutan Medali`.slice(0, 300),
+            final_score: null,
+            scores: { form1_scores: {}, form2_scores: {} },
+            started_at: null,
+            completed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        });
+      });
+    });
+
+    if (newMatches.length === 0) {
+      setAlertMessage('Seluruh atlet Bagan Pemula yang tampil sudah terjadwal sebelumnya.');
+      return;
+    }
+
+    dbService.addMatches(newMatches);
+    setAlertMessage(
+      `Berhasil menjadwalkan ${newMatches.length} partai dari ${classesToSchedule.length} kelas Bagan Pemula ke Lapangan ${targetArena}!`
+    );
   };
 
   // Filtered queries (Single Source of Truth via isSpeedKickEntry)
   const poomsaeAthleteCount = athletes.filter((a) => !isSpeedKickEntry(a)).length;
   const speedKickAthleteCount = athletes.filter((a) => isSpeedKickEntry(a)).length;
 
-  const filteredAthletes = athletes
+  const normalizeText = (val?: string | null): string =>
+    (val || '').replace(/\s+/g, ' ').trim();
+
+  const normalizeVerifikasiAgeGroup = (val?: string | null): string => {
+    const raw = normalizeText(val);
+    if (!raw) return '';
+    const lower = raw.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+    if (lower === 'super pra cadet' || lower === 'super pracadet') return 'Super Pra-Cadet';
+    if (lower === 'pra cadet a' || lower === 'pracadet a') return 'Pra-Cadet A';
+    if (lower === 'pra cadet b' || lower === 'pracadet b') return 'Pra-Cadet B';
+    if (lower === 'pra cadet c' || lower === 'pracadet c') return 'Pra-Cadet C';
+    if (lower === 'pra cadet' || lower === 'pracadet') return 'Pra-Cadet';
+    if (lower === 'cadet') return 'Cadet';
+    if (lower === 'junior') return 'Junior';
+    if (lower === 'senior') return 'Senior';
+    if (lower === 'under 30' || lower === 'u 30' || lower === 'u30') return 'Under 30';
+    if (lower === 'under 40' || lower === 'u 40' || lower === 'u40') return 'Under 40';
+    if (lower === 'under 50' || lower === 'u 50' || lower === 'u50') return 'Under 50';
+    if (lower === 'over 50' || lower === 'o 50' || lower === 'o50') return 'Over 50';
+    return raw;
+  };
+
+  const normalizeVerifikasiGender = (val?: string | null): string => {
+    const raw = normalizeText(val);
+    const lower = raw.toLowerCase();
+    if (!lower) return '';
+    if (lower === 'putra' || lower === 'l' || lower === 'laki-laki' || lower === 'male') return 'Putra';
+    if (lower === 'putri' || lower === 'p' || lower === 'perempuan' || lower === 'female') return 'Putri';
+    if (lower === 'campuran' || lower === 'mix' || lower === 'mixed' || lower === 'pair') return 'Campuran';
+    return raw;
+  };
+
+  // Cabang & Kelas independent of Kelompok Umur, Gender, and Tingkatan so all 5 filters compose cleanly
+  const getAthleteCategoryFilterValue = (a: Athlete): string => {
+    if (isSpeedKickEntry(a)) {
+      return 'Speed Kicking';
+    }
+    const catLower = normalizeText(a.category_name).toLowerCase();
+    const style = catLower.includes('freestyle') ? 'Freestyle' : 'Recognized';
+    const isPair =
+      a.participation_type === 'pair' ||
+      catLower.includes('pair') ||
+      Boolean(normalizeText(a.athlete2_name));
+    return `Poomsae ${style} (${isPair ? 'Pair' : 'Individu'})`;
+  };
+
+  const getAthleteLevelFilterValue = (a: Athlete): string => {
+    if (isSpeedKickEntry(a)) {
+      const explicitLevel = normalizeText(a.level).toLowerCase();
+      return explicitLevel || 'umum';
+    }
+    return normalizeText(a.level || (a.category_type === 'festival' ? 'pemula' : 'prestasi')).toLowerCase();
+  };
+
+  const formatVerifikasiLevelLabel = (lvl: string): string => {
+    if (lvl === 'prestasi') return 'Prestasi';
+    if (lvl === 'pemula') return 'Pemula';
+    if (lvl === 'umum') return 'Umum (Speed Kicking)';
+    return lvl.charAt(0).toUpperCase() + lvl.slice(1);
+  };
+
+  const getAthleteContingentKey = (a: Athlete): string =>
+    normalizeText(a.contingent).toLowerCase();
+
+  const branchScopedAthletes = athletes.filter((a) => {
+    const isSpeedKick = isSpeedKickEntry(a);
+    if (athleteBranchFilter === 'poomsae' && isSpeedKick) return false;
+    if (athleteBranchFilter === 'speed_kick' && !isSpeedKick) return false;
+    return true;
+  });
+
+  // Build option lists with live counts from branchScopedAthletes
+  const categoryCountMap = new Map<string, number>();
+  const levelCountMap = new Map<string, number>();
+  const contingentMap = new Map<string, { key: string; label: string; count: number }>();
+  const ageGroupCountMap = new Map<string, number>();
+  const genderCountMap = new Map<string, number>();
+
+  branchScopedAthletes.forEach((a) => {
+    const cat = getAthleteCategoryFilterValue(a);
+    if (cat) categoryCountMap.set(cat, (categoryCountMap.get(cat) || 0) + 1);
+
+    const lvl = getAthleteLevelFilterValue(a);
+    if (lvl) levelCountMap.set(lvl, (levelCountMap.get(lvl) || 0) + 1);
+
+    const contLabel = normalizeText(a.contingent);
+    const contKey = contLabel.toLowerCase();
+    if (contKey) {
+      const existing = contingentMap.get(contKey);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        contingentMap.set(contKey, { key: contKey, label: contLabel, count: 1 });
+      }
+    }
+
+    const age = normalizeVerifikasiAgeGroup(a.age_group);
+    if (age) ageGroupCountMap.set(age, (ageGroupCountMap.get(age) || 0) + 1);
+
+    const gender = normalizeVerifikasiGender(a.gender);
+    if (gender) genderCountMap.set(gender, (genderCountMap.get(gender) || 0) + 1);
+  });
+
+  const verifikasiCategoryOptions = Array.from(categoryCountMap.entries())
+    .map(([value, count]) => ({ value, label: value, count }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'id', { sensitivity: 'base' }));
+
+  const levelOrder = ['prestasi', 'pemula', 'umum'];
+  const verifikasiLevelOptions = Array.from(levelCountMap.entries())
+    .map(([value, count]) => ({ value, label: formatVerifikasiLevelLabel(value), count }))
+    .sort((a, b) => {
+      const idxA = levelOrder.indexOf(a.value);
+      const idxB = levelOrder.indexOf(b.value);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.label.localeCompare(b.label, 'id', { sensitivity: 'base' });
+    });
+
+  const verifikasiContingentOptions = Array.from(contingentMap.values()).sort((a, b) =>
+    a.label.localeCompare(b.label, 'id', { sensitivity: 'base' })
+  );
+
+  const ageGroupOrder = [
+    'super pra-cadet',
+    'pra-cadet a',
+    'pra-cadet b',
+    'pra-cadet c',
+    'pra-cadet',
+    'cadet',
+    'junior',
+    'senior',
+    'under 30',
+    'under 40',
+    'under 50',
+    'senior u-50',
+    'over 50',
+  ];
+  const verifikasiAgeGroupOptions = Array.from(ageGroupCountMap.entries())
+    .map(([value, count]) => ({ value, label: value, count }))
+    .sort((a, b) => {
+      const idxA = ageGroupOrder.indexOf(a.value.toLowerCase());
+      const idxB = ageGroupOrder.indexOf(b.value.toLowerCase());
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.label.localeCompare(b.label, 'id', { sensitivity: 'base' });
+    });
+
+  const genderOrder = ['putra', 'putri', 'campuran'];
+  const verifikasiGenderOptions = Array.from(genderCountMap.entries())
+    .map(([value, count]) => ({ value, label: value, count }))
+    .sort((a, b) => {
+      const idxA = genderOrder.indexOf(a.value.toLowerCase());
+      const idxB = genderOrder.indexOf(b.value.toLowerCase());
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.label.localeCompare(b.label, 'id', { sensitivity: 'base' });
+    });
+
+  // Safe effective filter values so select UI and table filtering never drift out of sync
+  const effectiveCategoryFilter =
+    verifikasiCategoryFilter !== 'ALL' && categoryCountMap.has(verifikasiCategoryFilter)
+      ? verifikasiCategoryFilter
+      : 'ALL';
+  const effectiveLevelFilter =
+    verifikasiLevelFilter !== 'ALL' && levelCountMap.has(verifikasiLevelFilter)
+      ? verifikasiLevelFilter
+      : 'ALL';
+  const effectiveContingentFilter =
+    verifikasiContingentFilter !== 'ALL' && contingentMap.has(verifikasiContingentFilter)
+      ? verifikasiContingentFilter
+      : 'ALL';
+  const effectiveAgeGroupFilter =
+    verifikasiAgeGroupFilter !== 'ALL' && ageGroupCountMap.has(verifikasiAgeGroupFilter)
+      ? verifikasiAgeGroupFilter
+      : 'ALL';
+  const effectiveGenderFilter =
+    verifikasiGenderFilter !== 'ALL' && genderCountMap.has(verifikasiGenderFilter)
+      ? verifikasiGenderFilter
+      : 'ALL';
+
+  const hasActiveVerifikasiFilters =
+    searchAthlete.trim().length > 0 ||
+    effectiveCategoryFilter !== 'ALL' ||
+    effectiveLevelFilter !== 'ALL' ||
+    effectiveContingentFilter !== 'ALL' ||
+    effectiveAgeGroupFilter !== 'ALL' ||
+    effectiveGenderFilter !== 'ALL';
+
+  const filteredAthletes = branchScopedAthletes
     .filter((a) => {
-      const isSpeedKick = isSpeedKickEntry(a);
-      if (athleteBranchFilter === 'poomsae' && isSpeedKick) return false;
-      if (athleteBranchFilter === 'speed_kick' && !isSpeedKick) return false;
+      if (
+        effectiveCategoryFilter !== 'ALL' &&
+        getAthleteCategoryFilterValue(a) !== effectiveCategoryFilter
+      ) {
+        return false;
+      }
+      if (
+        effectiveLevelFilter !== 'ALL' &&
+        getAthleteLevelFilterValue(a) !== effectiveLevelFilter
+      ) {
+        return false;
+      }
+      if (
+        effectiveContingentFilter !== 'ALL' &&
+        getAthleteContingentKey(a) !== effectiveContingentFilter
+      ) {
+        return false;
+      }
+      if (
+        effectiveAgeGroupFilter !== 'ALL' &&
+        normalizeVerifikasiAgeGroup(a.age_group) !== effectiveAgeGroupFilter
+      ) {
+        return false;
+      }
+      if (
+        effectiveGenderFilter !== 'ALL' &&
+        normalizeVerifikasiGender(a.gender) !== effectiveGenderFilter
+      ) {
+        return false;
+      }
+
       const q = searchAthlete.trim().toLowerCase();
       if (!q) return true;
       return (
-        a.name.toLowerCase().includes(q) ||
-        (a.contingent && a.contingent.toLowerCase().includes(q)) ||
-        (a.province && a.province.toLowerCase().includes(q)) ||
-        (a.age_group && a.age_group.toLowerCase().includes(q)) ||
-        (a.gender && a.gender.toLowerCase().includes(q)) ||
-        (a.dan_level && a.dan_level.toLowerCase().includes(q)) ||
-        (a.category_name && a.category_name.toLowerCase().includes(q)) ||
-        (a.athlete2_name && a.athlete2_name.toLowerCase().includes(q))
+        (a.name || '').toLowerCase().includes(q) ||
+        (a.contingent || '').toLowerCase().includes(q) ||
+        (a.province || '').toLowerCase().includes(q) ||
+        (a.age_group || '').toLowerCase().includes(q) ||
+        normalizeVerifikasiAgeGroup(a.age_group).toLowerCase().includes(q) ||
+        (a.gender || '').toLowerCase().includes(q) ||
+        (a.dan_level || '').toLowerCase().includes(q) ||
+        (a.category_name || '').toLowerCase().includes(q) ||
+        (a.athlete2_name || '').toLowerCase().includes(q)
       );
     })
     .sort((a, b) => {
@@ -889,27 +1439,64 @@ function AdminContent() {
     j.judge_code.toLowerCase().includes(searchJudge.toLowerCase())
   );
 
-  // Prestasi Poomsae Brackets grouped by Kelompok Usia, Jenis Kelamin, & Tipe Poomsae
-  const prestasiClasses = groupPrestasiAthletes(athletes);
+  // Prestasi Poomsae Brackets grouped by Gender & Kelompok Umur (with saved Drawing Urutan Tampil)
+  const prestasiClasses = groupPrestasiAthletes(athletes, bracketDrawings);
   const availablePrestasiAges = Array.from(new Set(prestasiClasses.map((c) => c.ageGroup)));
-  const availablePrestasiTypes = Array.from(new Set(prestasiClasses.map((c) => c.poomsaeType)));
   const filteredPrestasiClasses = prestasiClasses.filter((cls) => {
-    if (prestasiAgeFilter !== 'ALL' && cls.ageGroup !== prestasiAgeFilter) return false;
     if (prestasiGenderFilter !== 'ALL' && cls.gender !== prestasiGenderFilter) return false;
-    if (prestasiTypeFilter !== 'ALL' && cls.poomsaeType !== prestasiTypeFilter) return false;
+    if (prestasiAgeFilter !== 'ALL' && cls.ageGroup !== prestasiAgeFilter) return false;
+    if (prestasiDrawFilter === 'DRAWN' && !cls.isDrawn) return false;
+    if (prestasiDrawFilter === 'UNDRAWN' && cls.isDrawn) return false;
     return true;
   });
   const totalFilteredPrestasiAthletes = filteredPrestasiClasses.reduce(
     (sum, cls) => sum + cls.athletes.length,
     0
   );
+  const drawnPrestasiClassCount = filteredPrestasiClasses.filter((c) => c.isDrawn).length;
+  const prestasiClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
+    .map((gender) => ({
+      gender,
+      classes: filteredPrestasiClasses.filter((c) => c.gender === gender),
+    }))
+    .filter((section) => section.classes.length > 0);
+
+  // Pemula / Festival Poomsae Brackets grouped by Gender & Kelompok Umur -> Pools of 3 or 4
+  const pemulaClasses = groupPemulaByClass(athletes, bracketDrawings, pemulaPoolSize);
+  const availablePemulaAges = Array.from(new Set(pemulaClasses.map((c) => c.ageGroup)));
+  const effectivePemulaAgeFilter =
+    pemulaAgeFilter !== 'ALL' && availablePemulaAges.includes(pemulaAgeFilter)
+      ? pemulaAgeFilter
+      : 'ALL';
+  const filteredPemulaClasses = pemulaClasses.filter((cls) => {
+    if (pemulaGenderFilter !== 'ALL' && cls.gender !== pemulaGenderFilter) return false;
+    if (effectivePemulaAgeFilter !== 'ALL' && cls.ageGroup !== effectivePemulaAgeFilter) return false;
+    if (pemulaDrawFilter === 'DRAWN' && !cls.isDrawn) return false;
+    if (pemulaDrawFilter === 'UNDRAWN' && cls.isDrawn) return false;
+    return true;
+  });
+  const totalFilteredPemulaAthletes = filteredPemulaClasses.reduce(
+    (sum, cls) => sum + cls.athletes.length,
+    0
+  );
+  const totalFilteredPemulaPools = filteredPemulaClasses.reduce(
+    (sum, cls) => sum + cls.pools.length,
+    0
+  );
+  const drawnPemulaClassCount = filteredPemulaClasses.filter((c) => c.isDrawn).length;
+  const pemulaClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
+    .map((gender) => ({
+      gender,
+      classes: filteredPemulaClasses.filter((c) => c.gender === gender),
+    }))
+    .filter((section) => section.classes.length > 0);
 
   // Active match for Match Console
   const currentArenaMatch = matches.find(m => m.arena_code === selectedArenaConsole && m.is_current) ||
                             matches.find(m => m.arena_code === selectedArenaConsole);
 
   return (
-    <AdminLayout role="admin" title="Pusat Kendali Turnamen: PBTI Poomsae & Speed Kicking">
+    <AdminLayout role="admin">
       <div className="space-y-6">
         {/* Global Notification */}
         {alertMessage && (
@@ -1245,90 +1832,58 @@ function AdminContent() {
         )}
 
         {/* ============================================================ */}
-        {/* TAB 3: DATA & VERIFIKASI ATLET */}
+        {/* TAB 2B: PENDAFTARAN ATLET BARU (TERPISAH DARI VERIFIKASI) */}
         {/* ============================================================ */}
-        {activeTab === 'verifikasi' && (
+        {activeTab === 'pendaftaran' && (
           <div className="space-y-6">
-            {/* Header Toolbar + Cabang Lomba Filter */}
+            {/* Registration Summary & Quick Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-gray-200">
-              <div className="flex flex-wrap items-center gap-2 flex-1">
-                <div className="relative flex-1 min-w-[220px] max-w-sm">
-                  <Input
-                    icon={<Search className="w-4 h-4 text-gray-400" />}
-                    placeholder="Cari atlet, kelas, kontingen..."
-                    value={searchAthlete}
-                    onChange={e => setSearchAthlete(e.target.value)}
-                    className="text-xs h-9"
-                  />
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-100 flex items-center justify-center shrink-0">
+                  <UserPlus className="w-4 h-4 text-[#C8102E]" />
                 </div>
-                <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectVerifikasiBranch('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      athleteBranchFilter === 'all' ? 'bg-gray-900 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    Semua ({athletes.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectVerifikasiBranch('poomsae')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      athleteBranchFilter === 'poomsae' ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    Poomsae ({poomsaeAthleteCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectVerifikasiBranch('speed_kick')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                      athleteBranchFilter === 'speed_kick' ? 'bg-amber-600 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    Speed Kicking ({speedKickAthleteCount})
-                  </button>
+                <div>
+                  <h2 className="text-sm font-black text-gray-900">Pendaftaran Atlet Baru</h2>
+                  <p className="text-[11px] text-gray-500">
+                    Total terdaftar: <strong>{athletes.length}</strong> atlet (Poomsae: <strong>{poomsaeAthleteCount}</strong> • Speed Kicking: <strong>{speedKickAthleteCount}</strong>)
+                  </p>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button 
-                  variant="outline" 
-                  size="sm" 
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => setIsImportOpen(true)}
                   className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Import Peserta dari Excel (.xlsx)
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={athletes.length === 0 || isClearingAthletes}
-                  onClick={() => setClearAthletesOpen(true)}
-                  className="text-xs font-bold gap-1.5 border-rose-300 text-rose-700 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-45"
+                <Link
+                  href="/admin?tab=verifikasi"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-100 text-xs font-bold text-gray-700 transition-colors"
                 >
-                  <Trash2 className="w-4 h-4 text-rose-600" /> Kosongkan Seluruh Data Atlet
-                </Button>
+                  <Shield className="w-3.5 h-3.5 text-[#C8102E]" /> Buka Verifikasi Atlet
+                </Link>
               </div>
             </div>
 
             {/* Athlete Registration Form */}
-            <Card>
+            <Card className="border-t-4 border-t-[#C8102E]">
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <CardTitle className="text-sm">Pendaftaran Atlet Baru — Cabang Poomsae & Speed Kicking</CardTitle>
+                    <CardTitle className="text-sm">Formulir Pendaftaran Atlet Baru — Cabang Poomsae &amp; Speed Kicking</CardTitle>
                     <CardDescription className="text-xs mt-0.5">
                       {activeFormBranch === 'speed_kick'
-                        ? 'Mode Speed Kicking aktif (khusus Individu, tanpa Tingkatan) — daftar atlet di bawah otomatis tersaring ke cabang Speed Kicking.'
-                        : 'Pilih cabang lomba yang diikuti atlet (Poomsae mendukung Individu/Pair & Tingkatan Pemula/Prestasi; daftar atlet otomatis tersinkronisasi).'}
+                        ? 'Mode Speed Kicking aktif (khusus Individu, tanpa Tingkatan, mendukung Pra-Cadet A & B).'
+                        : 'Pilih cabang lomba yang diikuti atlet (Poomsae mendukung Individu/Pair & Tingkatan Pemula/Prestasi).'}
                     </CardDescription>
                   </div>
                   <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl">
                     <button
                       type="button"
-                      onClick={() => handleSelectVerifikasiBranch('poomsae')}
+                      onClick={() => handleSelectFormBranch('poomsae')}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         activeFormBranch === 'poomsae'
                           ? 'bg-[#C8102E] text-white shadow-xs'
@@ -1339,7 +1894,7 @@ function AdminContent() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleSelectVerifikasiBranch('speed_kick')}
+                      onClick={() => handleSelectFormBranch('speed_kick')}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
                         activeFormBranch === 'speed_kick'
                           ? 'bg-amber-600 text-white shadow-xs'
@@ -1555,51 +2110,327 @@ function AdminContent() {
                 </form>
               </CardContent>
             </Card>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 3: DATA & VERIFIKASI ATLET */}
+        {/* ============================================================ */}
+        {activeTab === 'verifikasi' && (
+          <div className="space-y-6">
+            {/* Header Toolbar + Cabang Lomba Filter */}
+            <div className="bg-white p-4 rounded-2xl border border-gray-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[220px] max-w-sm">
+                    <Input
+                      icon={<Search className="w-4 h-4 text-gray-400" />}
+                      placeholder="Cari atlet, kelas, kontingen..."
+                      value={searchAthlete}
+                      onChange={e => setSearchAthlete(e.target.value)}
+                      className="text-xs h-9"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectVerifikasiBranch('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        athleteBranchFilter === 'all' ? 'bg-gray-900 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                    >
+                      Semua ({athletes.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectVerifikasiBranch('poomsae')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        athleteBranchFilter === 'poomsae' ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                    >
+                      Poomsae ({poomsaeAthleteCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectVerifikasiBranch('speed_kick')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        athleteBranchFilter === 'speed_kick' ? 'bg-amber-600 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+                      }`}
+                    >
+                      Speed Kicking ({speedKickAthleteCount})
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href="/admin?tab=pendaftaran"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#C8102E] hover:bg-[#9B0C23] text-white text-xs font-bold transition-colors shadow-xs"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" /> Pendaftaran Atlet Baru
+                  </Link>
+                  <Button 
+                    variant="outline" 
+                    size="sm" 
+                    onClick={() => setIsImportOpen(true)}
+                    className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Import Peserta dari Excel (.xlsx)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={athletes.length === 0 || isClearingAthletes}
+                    onClick={() => setClearAthletesOpen(true)}
+                    className="text-xs font-bold gap-1.5 border-rose-300 text-rose-700 hover:bg-rose-50 hover:text-rose-800 disabled:opacity-45"
+                  >
+                    <Trash2 className="w-4 h-4 text-rose-600" /> Kosongkan Seluruh Data Atlet
+                  </Button>
+                </div>
+              </div>
+
+              {/* Filter Lanjutan: Cabang Kelas, Tingkatan, Kontingen, Kelompok Umur, Gender */}
+              <div className="pt-3 border-t border-gray-100 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-600 uppercase tracking-wide">
+                    <Filter className="w-3.5 h-3.5 text-[#C8102E]" />
+                    <span>Filter Data Atlet</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-gray-500 font-medium">
+                      Menampilkan <strong className="text-gray-900">{filteredAthletes.length}</strong> dari{' '}
+                      <strong className="text-gray-900">{branchScopedAthletes.length}</strong> atlet
+                    </span>
+                    {hasActiveVerifikasiFilters && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleResetVerifikasiFilters}
+                        className="h-7 px-2.5 text-[11px] font-bold text-gray-700 border-gray-300 hover:bg-gray-100 gap-1"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Reset Filter
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  <div className="space-y-1">
+                    <label htmlFor="verif-filter-category" className="block text-[10px] font-bold uppercase text-gray-500">
+                      Cabang &amp; Kelas
+                    </label>
+                    <select
+                      id="verif-filter-category"
+                      value={effectiveCategoryFilter}
+                      onChange={(e) => setVerifikasiCategoryFilter(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#C8102E]/20 focus:border-[#C8102E]"
+                    >
+                      <option value="ALL">Semua Cabang &amp; Kelas ({branchScopedAthletes.length})</option>
+                      {verifikasiCategoryOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="verif-filter-level" className="block text-[10px] font-bold uppercase text-gray-500">
+                      Tingkatan
+                    </label>
+                    <select
+                      id="verif-filter-level"
+                      value={effectiveLevelFilter}
+                      onChange={(e) => setVerifikasiLevelFilter(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#C8102E]/20 focus:border-[#C8102E]"
+                    >
+                      <option value="ALL">Semua Tingkatan ({branchScopedAthletes.length})</option>
+                      {verifikasiLevelOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="verif-filter-contingent" className="block text-[10px] font-bold uppercase text-gray-500">
+                      Kontingen
+                    </label>
+                    <select
+                      id="verif-filter-contingent"
+                      value={effectiveContingentFilter}
+                      onChange={(e) => setVerifikasiContingentFilter(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#C8102E]/20 focus:border-[#C8102E]"
+                    >
+                      <option value="ALL">Semua Kontingen ({verifikasiContingentOptions.length})</option>
+                      {verifikasiContingentOptions.map((opt) => (
+                        <option key={opt.key} value={opt.key}>
+                          {opt.label} ({opt.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="verif-filter-age" className="block text-[10px] font-bold uppercase text-gray-500">
+                      Kelompok Umur
+                    </label>
+                    <select
+                      id="verif-filter-age"
+                      value={effectiveAgeGroupFilter}
+                      onChange={(e) => setVerifikasiAgeGroupFilter(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#C8102E]/20 focus:border-[#C8102E]"
+                    >
+                      <option value="ALL">Semua Kelompok Umur ({verifikasiAgeGroupOptions.length})</option>
+                      {verifikasiAgeGroupOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="verif-filter-gender" className="block text-[10px] font-bold uppercase text-gray-500">
+                      Gender
+                    </label>
+                    <select
+                      id="verif-filter-gender"
+                      value={effectiveGenderFilter}
+                      onChange={(e) => setVerifikasiGenderFilter(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs text-gray-800 font-medium focus:outline-none focus:ring-2 focus:ring-[#C8102E]/20 focus:border-[#C8102E]"
+                    >
+                      <option value="ALL">Semua Gender ({verifikasiGenderOptions.length})</option>
+                      {verifikasiGenderOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label} ({opt.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {hasActiveVerifikasiFilters && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[10px] font-bold uppercase text-gray-400">Aktif:</span>
+                    {effectiveCategoryFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setVerifikasiCategoryFilter('ALL')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-50 border border-red-200 text-[11px] font-semibold text-[#C8102E] hover:bg-red-100 cursor-pointer"
+                      >
+                        <span>Kelas: {effectiveCategoryFilter}</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                    {effectiveLevelFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setVerifikasiLevelFilter('ALL')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gray-100 border border-gray-300 text-[11px] font-semibold text-gray-800 hover:bg-gray-200 cursor-pointer"
+                      >
+                        <span>Tingkatan: {formatVerifikasiLevelLabel(effectiveLevelFilter)}</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                    {effectiveContingentFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setVerifikasiContingentFilter('ALL')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                      >
+                        <span>
+                          Kontingen: {contingentMap.get(effectiveContingentFilter)?.label || effectiveContingentFilter}
+                        </span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                    {effectiveAgeGroupFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setVerifikasiAgeGroupFilter('ALL')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        <span>Umur: {effectiveAgeGroupFilter}</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                    {effectiveGenderFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setVerifikasiGenderFilter('ALL')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                      >
+                        <span>Gender: {effectiveGenderFilter}</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                    {searchAthlete.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchAthlete('')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gray-100 border border-gray-300 text-[11px] font-semibold text-gray-800 hover:bg-gray-200 cursor-pointer"
+                      >
+                        <span>Cari: &ldquo;{searchAthlete.trim()}&rdquo;</span>
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
 
             {/* Athletes Table (Kolom & data otomatis menyesuaikan cabang aktif) */}
-            <Card>
+            <Card className="overflow-hidden border border-gray-300 rounded-xl shadow-xs bg-white">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
-                      <th className="py-3 px-3">#</th>
-                      <th className="py-3 px-3">Nama Atlet</th>
+                    <tr className="bg-gray-200/80 text-gray-800 font-bold uppercase text-[10px] tracking-wide border-b-2 border-gray-300">
+                      <th className="py-3 px-2.5 text-center w-11 border-r border-gray-300 whitespace-nowrap">#</th>
+                      <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap min-w-[180px]">Nama Atlet</th>
                       {athleteBranchFilter === 'speed_kick' ? (
                         <>
-                          <th className="py-3 px-3">Kelompok Usia</th>
-                          <th className="py-3 px-3">Gender</th>
-                          <th className="py-3 px-3">Sabuk</th>
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">Kelompok Usia</th>
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap text-center">Gender</th>
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">Sabuk</th>
                         </>
                       ) : (
                         <>
-                          <th className="py-3 px-3">
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">
                             {athleteBranchFilter === 'poomsae' ? 'Tipe Poomsae & Kelas' : 'Cabang & Kelas'}
                           </th>
-                          <th className="py-3 px-3">
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">
                             {athleteBranchFilter === 'poomsae' ? 'Tingkatan & Partisipasi' : 'Tingkatan'}
                           </th>
                         </>
                       )}
-                      <th className="py-3 px-3">Kontingen</th>
-                      <th className="py-3 px-3">Tautan YouTube</th>
-                      <th className="py-3 px-3 text-center">Status</th>
-                      <th className="py-3 px-3 text-center">Aksi Verifikasi</th>
-                      <th className="py-3 px-3 text-center">Antrean Lapangan</th>
+                      <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap min-w-[150px]">Kontingen</th>
+                      <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">Tautan YouTube</th>
+                      <th className="py-3 px-3 text-center border-r border-gray-300 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">Aksi Verifikasi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100">
+                  <tbody>
                     {filteredAthletes.map((a, idx) => {
                       const isSpeedKick = isSpeedKickEntry(a);
                       const isPoomsaePrestasi =
                         !isSpeedKick && (a.level === 'prestasi' || a.category_type === 'prestasi');
+                      const rowBgClass = idx % 2 === 0 ? 'bg-white' : 'bg-gray-100';
                       return (
-                      <tr key={a.id} className="hover:bg-gray-50/70">
-                        <td className="py-3 px-3 font-semibold text-gray-500">{idx + 1}</td>
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-gray-900">{a.name}</div>
+                      <tr
+                        key={a.id}
+                        className={`${rowBgClass} border-b border-gray-200 last:border-b-0 hover:bg-gray-200/60 transition-colors`}
+                      >
+                        <td className="py-2.5 px-2.5 text-center align-middle font-bold text-gray-600 tabular-nums border-r border-gray-200">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3 align-middle border-r border-gray-200">
+                          <div className="font-bold text-gray-900 leading-snug">{a.name}</div>
                           {!isSpeedKick && a.athlete2_name && (
-                            <div className="text-[11px] font-semibold text-rose-600">
-                              & {a.athlete2_name} <span className="text-[9px] bg-rose-50 px-1 rounded">(Pair)</span>
+                            <div className="text-[11px] font-semibold text-rose-600 mt-0.5">
+                              & {a.athlete2_name} <span className="text-[9px] bg-rose-50 border border-rose-200 px-1 rounded">(Pair)</span>
                             </div>
                           )}
                           {athleteBranchFilter !== 'speed_kick' && (
@@ -1610,13 +2441,19 @@ function AdminContent() {
                         </td>
                         {athleteBranchFilter === 'speed_kick' ? (
                           <>
-                            <td className="py-3 px-3 font-semibold text-gray-800">{a.age_group || '-'}</td>
-                            <td className="py-3 px-3 text-gray-700">{a.gender || '-'}</td>
-                            <td className="py-3 px-3 text-gray-700">{a.dan_level || '-'}</td>
+                            <td className="py-2.5 px-3 align-middle font-semibold text-gray-800 border-r border-gray-200 whitespace-nowrap">
+                              {a.age_group || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 align-middle text-center text-gray-700 border-r border-gray-200 whitespace-nowrap">
+                              {a.gender || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 align-middle text-gray-700 border-r border-gray-200 whitespace-nowrap">
+                              {a.dan_level || '-'}
+                            </td>
                           </>
                         ) : (
                           <>
-                            <td className="py-3 px-3">
+                            <td className="py-2.5 px-3 align-middle border-r border-gray-200">
                               <div className="flex flex-col items-start gap-1">
                                 <Badge
                                   variant="outline"
@@ -1629,7 +2466,7 @@ function AdminContent() {
                                   {isSpeedKick ? 'Speed Kicking' : 'Poomsae'}
                                 </Badge>
                                 {a.category_name && (
-                                  <span className="text-[10px] text-gray-600 font-medium">
+                                  <span className="text-[10px] text-gray-600 font-medium leading-snug">
                                     {isSpeedKick
                                       ? formatSpeedKickCategoryName(a.age_group, a.gender)
                                       : a.category_name}
@@ -1637,26 +2474,31 @@ function AdminContent() {
                                 )}
                               </div>
                             </td>
-                            <td className="py-3 px-3">
+                            <td className="py-2.5 px-3 align-middle border-r border-gray-200">
                               {isSpeedKick ? (
                                 <span className="text-gray-400">—</span>
                               ) : (
                                 <div className="flex flex-col items-start gap-1">
-                                  <Badge variant="secondary" className="text-[10px] uppercase">
+                                  <Badge variant="secondary" className="text-[10px] uppercase bg-white border border-gray-200 text-gray-700">
                                     {a.level || (a.category_type === 'festival' ? 'pemula' : 'prestasi')}
                                   </Badge>
-                                  <span className="text-[10px] text-gray-500 uppercase">{a.participation_type}</span>
+                                  <span className="text-[10px] text-gray-500 uppercase font-medium">{a.participation_type}</span>
                                 </div>
                               )}
                             </td>
                           </>
                         )}
-                        <td className="py-3 px-3 text-gray-600">{a.contingent} ({a.province})</td>
-                        <td className="py-3 px-3">
+                        <td className="py-2.5 px-3 align-middle text-gray-700 border-r border-gray-200">
+                          <div className="font-medium text-gray-800 leading-snug">{a.contingent}</div>
+                          {a.province && (
+                            <div className="text-[10px] text-gray-500 mt-0.5">{a.province}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 align-middle border-r border-gray-200">
                           <div className="space-y-1.5">
                             <div className="flex items-center gap-1.5">
                               {isPoomsaePrestasi && (
-                                <span className="text-[10px] font-black text-gray-500 w-5 shrink-0">
+                                <span className="text-[10px] font-black text-gray-600 w-5 shrink-0">
                                   F1
                                 </span>
                               )}
@@ -1669,7 +2511,7 @@ function AdminContent() {
                                   }
                                 }}
                                 placeholder={isPoomsaePrestasi ? 'Link YouTube Form 1...' : 'Tempel link YouTube...'}
-                                className="text-[11px] h-7 w-48 font-mono"
+                                className="text-[11px] h-7 w-48 font-mono bg-white border-gray-300"
                               />
                               {a.youtube_url && (
                                 <a
@@ -1697,7 +2539,7 @@ function AdminContent() {
                                     }
                                   }}
                                   placeholder="Link YouTube Form 2..."
-                                  className="text-[11px] h-7 w-48 font-mono border-red-200 bg-red-50/20"
+                                  className="text-[11px] h-7 w-48 font-mono border-red-200 bg-white"
                                 />
                                 {a.youtube_url_2 && (
                                   <a
@@ -1714,18 +2556,18 @@ function AdminContent() {
                             )}
                           </div>
                         </td>
-                        <td className="py-3 px-3 text-center">
+                        <td className="py-2.5 px-3 align-middle text-center border-r border-gray-200 whitespace-nowrap">
                           <Badge variant={a.verification_status === 'terverifikasi' ? 'success' : a.verification_status === 'ditolak' ? 'destructive' : 'warning'} className="text-[10px]">
                             {a.verification_status}
                           </Badge>
                         </td>
-                        <td className="py-3 px-3 text-center">
+                        <td className="py-2.5 px-3 align-middle text-center">
                           <div className="flex items-center justify-center gap-1 flex-wrap">
                             <Button 
                               size="sm" 
                               variant="outline" 
                               onClick={() => handleVerifyAthlete(a.id, 'terverifikasi')}
-                              className="h-7 text-[10px] text-emerald-700 hover:bg-emerald-50 border-emerald-300"
+                              className="h-7 text-[10px] bg-white text-emerald-700 hover:bg-emerald-50 border-emerald-300"
                             >
                               Setujui
                             </Button>
@@ -1733,7 +2575,7 @@ function AdminContent() {
                               size="sm" 
                               variant="outline" 
                               onClick={() => handleVerifyAthlete(a.id, 'ditolak')}
-                              className="h-7 text-[10px] text-amber-700 hover:bg-amber-50 border-amber-300"
+                              className="h-7 text-[10px] bg-white text-amber-700 hover:bg-amber-50 border-amber-300"
                             >
                               Tolak
                             </Button>
@@ -1742,7 +2584,7 @@ function AdminContent() {
                               variant="outline"
                               onClick={() => handleOpenEditAthlete(a)}
                               title={`Edit data atlet ${a.name}`}
-                              className="h-7 px-2 text-[10px] text-blue-700 hover:bg-blue-50 border-blue-300 gap-1"
+                              className="h-7 px-2 text-[10px] bg-white text-blue-700 hover:bg-blue-50 border-blue-300 gap-1"
                             >
                               <Edit className="w-3 h-3" />
                               <span>Edit</span>
@@ -1752,45 +2594,10 @@ function AdminContent() {
                               variant="outline"
                               onClick={() => setAthleteToDelete(a)}
                               title={`Hapus data atlet ${a.name}`}
-                              className="h-7 px-2 text-[10px] text-rose-700 hover:bg-rose-50 border-rose-300 gap-1"
+                              className="h-7 px-2 text-[10px] bg-white text-rose-700 hover:bg-rose-50 border-rose-300 gap-1"
                             >
                               <Trash2 className="w-3 h-3" />
                               <span>Hapus</span>
-                            </Button>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <select
-                              value={
-                                selectedQueueArena[a.id] && activeArenas.includes(selectedQueueArena[a.id])
-                                  ? selectedQueueArena[a.id]
-                                  : isSpeedKick && activeArenas.includes('C')
-                                    ? 'C'
-                                    : activeArenas[0]
-                              }
-                              onChange={(e) => setSelectedQueueArena({ ...selectedQueueArena, [a.id]: e.target.value as ArenaCode })}
-                              className="h-7 text-[11px] font-bold rounded border border-gray-200 px-1 bg-white"
-                            >
-                              {activeArenas.map((ar) => (
-                                <option key={ar} value={ar}>Lap {ar}</option>
-                              ))}
-                            </select>
-                            <Button
-                              size="sm"
-                              disabled={a.verification_status === 'ditolak'}
-                              onClick={() => {
-                                const targetArena =
-                                  selectedQueueArena[a.id] && activeArenas.includes(selectedQueueArena[a.id])
-                                    ? selectedQueueArena[a.id]
-                                    : isSpeedKick && activeArenas.includes('C')
-                                      ? 'C'
-                                      : activeArenas[0];
-                                handleQueueAthlete(a, targetArena);
-                              }}
-                              className="h-7 text-[10px] font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
-                            >
-                              + Antrekan
                             </Button>
                           </div>
                         </td>
@@ -1798,8 +2605,8 @@ function AdminContent() {
                       );
                     })}
                     {filteredAthletes.length === 0 && (
-                      <tr>
-                        <td colSpan={athleteBranchFilter === 'speed_kick' ? 10 : 9} className="py-8 text-center text-gray-500 text-xs">
+                      <tr className="bg-white">
+                        <td colSpan={athleteBranchFilter === 'speed_kick' ? 9 : 8} className="py-8 text-center text-gray-500 text-xs">
                           Belum ada atlet terdaftar pada filter cabang/pencarian ini.
                         </td>
                       </tr>
@@ -2738,24 +3545,54 @@ function AdminContent() {
         {/* ============================================================ */}
         {activeTab === 'bracket' && (
           <div className="space-y-6">
-            {/* Bagan Prestasi Dikelompokkan: Kelompok Usia • Jenis Kelamin • Tipe Poomsae */}
+            {/* Bagan Prestasi Dikelompokkan: Gender • Kelompok Umur + Proses Drawing Urutan Tampil */}
             <Card className="border-t-4 border-t-[#C8102E]">
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <CardTitle className="text-base flex items-center gap-2">
                       <Trophy className="w-5 h-5 text-[#C8102E]" />
-                      Bagan Prestasi Poomsae (Kelompok Usia • Jenis Kelamin • Tipe Poomsae)
+                      Bagan Prestasi Poomsae
                     </CardTitle>
                     <CardDescription className="text-xs mt-0.5">
-                      Atlet Poomsae Prestasi otomatis dikelompokkan per kelas berdasarkan Kelompok Usia, Jenis Kelamin, dan Tipe Poomsae (Recognized/Freestyle • Individu/Pair). Kelas ≤8 atlet langsung Final; &gt;8 atlet melalui Penyisihan → Top 8 Final.
+                      Atlet Poomsae Prestasi dikelompokkan berdasarkan <strong>Jenis Kelamin (Gender)</strong> dan <strong>Kelompok Umur</strong>. Jalankan <strong>Proses Drawing</strong> untuk mengacak &amp; mengunci <strong>Urutan Tampil (#1, #2, #3...)</strong> resmi per kelas sebelum menjadwalkan ke lapangan.
                     </CardDescription>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="outline" className="bg-red-50 border-red-200 text-[#C8102E] text-xs font-black px-2.5 py-1">
-                      {filteredPrestasiClasses.length} Kelas • {totalFilteredPrestasiAthletes} Atlet
+                      {filteredPrestasiClasses.length} Kelas • {totalFilteredPrestasiAthletes} Atlet • {drawnPrestasiClassCount} Sudah Drawing
                     </Badge>
+                    {filteredPrestasiClasses.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isDrawingAll || drawingClassKey !== null || isResettingDrawing}
+                        onClick={() => void handleDrawAllPrestasiClasses(filteredPrestasiClasses)}
+                        className="h-8 px-3 text-xs font-black bg-slate-900 hover:bg-slate-800 text-white"
+                      >
+                        <Shuffle className={`w-3.5 h-3.5 mr-1.5 ${isDrawingAll ? 'animate-spin' : ''}`} />
+                        {isDrawingAll ? 'Mengacak Urutan...' : 'Proses Drawing Semua'}
+                      </Button>
+                    )}
+                    {drawnPrestasiClassCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isDrawingAll || drawingClassKey !== null || isResettingDrawing}
+                        onClick={() =>
+                          setResetDrawingTarget({
+                            mode: 'all',
+                            classes: filteredPrestasiClasses.filter((c) => c.isDrawn),
+                          })
+                        }
+                        className="h-8 px-3 text-xs font-black bg-white border-rose-300 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                        Reset Drawing Semua ({drawnPrestasiClassCount})
+                      </Button>
+                    )}
                     {filteredPrestasiClasses.length > 0 && (
                       <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl">
                         <span className="text-[11px] font-bold text-gray-600 px-1.5">Jadwalkan Semua:</span>
@@ -2778,18 +3615,36 @@ function AdminContent() {
               </CardHeader>
 
               <CardContent className="space-y-4">
-                {/* Filter Bar: Kelompok Usia, Jenis Kelamin, Tipe Poomsae */}
+                {/* Filter Bar: Jenis Kelamin (Gender), Kelompok Umur, Status Drawing */}
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-gray-50 p-3 rounded-2xl border border-gray-200 text-xs">
                   <div>
                     <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
-                      1. Kelompok Usia
+                      1. Jenis Kelamin (Gender)
+                    </label>
+                    <select
+                      value={prestasiGenderFilter}
+                      onChange={(e) =>
+                        setPrestasiGenderFilter(e.target.value as 'ALL' | 'Putra' | 'Putri' | 'Campuran')
+                      }
+                      className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                    >
+                      <option value="ALL">Semua Gender</option>
+                      <option value="Putra">Putra</option>
+                      <option value="Putri">Putri</option>
+                      <option value="Campuran">Campuran</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                      2. Kelompok Umur
                     </label>
                     <select
                       value={prestasiAgeFilter}
                       onChange={(e) => setPrestasiAgeFilter(e.target.value)}
                       className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
                     >
-                      <option value="ALL">Semua Kelompok Usia ({availablePrestasiAges.length})</option>
+                      <option value="ALL">Semua Kelompok Umur ({availablePrestasiAges.length})</option>
                       {availablePrestasiAges.map((age) => (
                         <option key={age} value={age}>
                           {age}
@@ -2800,38 +3655,18 @@ function AdminContent() {
 
                   <div>
                     <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
-                      2. Jenis Kelamin
+                      3. Status Drawing
                     </label>
                     <select
-                      value={prestasiGenderFilter}
+                      value={prestasiDrawFilter}
                       onChange={(e) =>
-                        setPrestasiGenderFilter(e.target.value as 'ALL' | 'Putra' | 'Putri' | 'Campuran')
+                        setPrestasiDrawFilter(e.target.value as 'ALL' | 'DRAWN' | 'UNDRAWN')
                       }
                       className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
                     >
-                      <option value="ALL">Semua Jenis Kelamin</option>
-                      <option value="Putra">Putra</option>
-                      <option value="Putri">Putri</option>
-                      <option value="Campuran">Campuran (Pair)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
-                      3. Tipe Poomsae
-                    </label>
-                    <select
-                      value={prestasiTypeFilter}
-                      onChange={(e) =>
-                        setPrestasiTypeFilter(e.target.value as 'ALL' | PoomsaeTypeLabel)
-                      }
-                      className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
-                    >
-                      <option value="ALL">Semua Tipe Poomsae ({availablePrestasiTypes.length})</option>
-                      <option value="Recognized Individu">Recognized Individu</option>
-                      <option value="Recognized Pair">Recognized Pair</option>
-                      <option value="Freestyle Individu">Freestyle Individu</option>
-                      <option value="Freestyle Pair">Freestyle Pair</option>
+                      <option value="ALL">Semua Status Drawing</option>
+                      <option value="DRAWN">Sudah Drawing (Urutan Tampil)</option>
+                      <option value="UNDRAWN">Belum Drawing</option>
                     </select>
                   </div>
 
@@ -2843,7 +3678,7 @@ function AdminContent() {
                       onClick={() => {
                         setPrestasiAgeFilter('ALL');
                         setPrestasiGenderFilter('ALL');
-                        setPrestasiTypeFilter('ALL');
+                        setPrestasiDrawFilter('ALL');
                       }}
                       className="w-full h-9 text-xs font-bold bg-white"
                     >
@@ -2852,176 +3687,319 @@ function AdminContent() {
                   </div>
                 </div>
 
-                {/* Grouped Prestasi Bracket Cards */}
+                {/* Grouped Prestasi Bracket Cards by Gender -> Kelompok Umur */}
                 {filteredPrestasiClasses.length === 0 ? (
-                  <div className="p-8 text-center rounded-2xl border border-dashed border-gray-300 bg-gray-50/70 space-y-2">
+                  <div className="p-8 text-center rounded-2xl border-2 border-dashed border-gray-300 bg-gray-50/70 space-y-2">
                     <p className="text-sm font-bold text-gray-700">
                       Belum ada atlet Poomsae Prestasi yang sesuai dengan filter bagan ini.
                     </p>
                     <p className="text-xs text-gray-500">
-                      Tambahkan atau impor peserta Poomsae berlevel Prestasi melalui Tab 3 (Data &amp; Verifikasi Atlet).
+                      Tambahkan atau impor peserta Poomsae berlevel Prestasi melalui menu Pendaftaran Atlet atau Verifikasi Atlet.
                     </p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {filteredPrestasiClasses.map((cls) => {
-                      const chosenArena = selectedPrestasiArena[cls.key] || 'A';
-                      const classLabel = cls.className.slice(0, 120);
-                      const classAthleteIds = new Set(cls.athletes.map((a) => a.id));
-                      const scheduledCount = matches.filter(
-                        (m) =>
-                          m.level === 'prestasi' &&
-                          m.round === cls.initialRound &&
-                          m.group_name === classLabel &&
-                          classAthleteIds.has(m.athlete_id)
-                      ).length;
-                      const completedPrelimCount = matches.filter(
-                        (m) =>
-                          classAthleteIds.has(m.athlete_id) &&
-                          m.level === 'prestasi' &&
-                          m.round === 'penyisihan' &&
-                          m.status === 'selesai' &&
-                          (m.final_score ?? 0) > 0
-                      ).length;
+                  <div className="space-y-6">
+                    {prestasiClassesByGender.map((section) => {
+                      const sectionTheme =
+                        section.gender === 'Putra'
+                          ? {
+                              wrapper: 'border-blue-300 bg-blue-50/30',
+                              header: 'bg-blue-100/70 border-blue-200',
+                              badge: 'bg-blue-700 text-white',
+                              cardTop: 'border-t-blue-600',
+                              metaText: 'text-blue-900',
+                            }
+                          : section.gender === 'Putri'
+                            ? {
+                                wrapper: 'border-pink-300 bg-pink-50/30',
+                                header: 'bg-pink-100/70 border-pink-200',
+                                badge: 'bg-pink-700 text-white',
+                                cardTop: 'border-t-pink-600',
+                                metaText: 'text-pink-900',
+                              }
+                            : {
+                                wrapper: 'border-purple-300 bg-purple-50/30',
+                                header: 'bg-purple-100/70 border-purple-200',
+                                badge: 'bg-purple-700 text-white',
+                                cardTop: 'border-t-purple-600',
+                                metaText: 'text-purple-900',
+                              };
+                      const sectionTotalAthletes = section.classes.reduce(
+                        (sum, c) => sum + c.athletes.length,
+                        0
+                      );
 
                       return (
-                        <div
-                          key={cls.key}
-                          className="rounded-2xl border border-gray-200 bg-white shadow-xs overflow-hidden flex flex-col"
-                        >
-                          {/* Class Header */}
-                          <div className="p-3.5 bg-gradient-to-r from-gray-50 to-white border-b border-gray-100 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge className="bg-slate-900 text-white text-[10px] font-black uppercase">
-                                  {cls.ageGroup}
-                                </Badge>
-                                <Badge
-                                  variant="outline"
-                                  className={`text-[10px] font-black uppercase ${
-                                    cls.gender === 'Putra'
-                                      ? 'border-blue-200 bg-blue-50 text-blue-800'
-                                      : cls.gender === 'Putri'
-                                        ? 'border-pink-200 bg-pink-50 text-pink-800'
-                                        : 'border-purple-200 bg-purple-50 text-purple-800'
-                                  }`}
-                                >
-                                  {cls.gender}
-                                </Badge>
-                                <Badge
-                                  variant="outline"
-                                  className={`text-[10px] font-black uppercase ${
-                                    cls.poomsaeStyle === 'Freestyle'
-                                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                                      : 'border-red-200 bg-red-50 text-[#C8102E]'
-                                  }`}
-                                >
-                                  {cls.poomsaeType}
-                                </Badge>
-                              </div>
-
-                              <Badge
-                                variant="outline"
-                                className={`text-[10px] font-black ${
-                                  cls.isDirectFinal
-                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                    : 'border-amber-300 bg-amber-50 text-amber-900'
-                                }`}
-                              >
-                                {cls.isDirectFinal
-                                  ? `Langsung Final (${cls.athletes.length} Atlet)`
-                                  : `Penyisihan → Top 8 (${cls.athletes.length} Atlet)`}
-                              </Badge>
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
-                              <span className="font-bold text-gray-800">{cls.className}</span>
-                              <span className="font-semibold">
-                                Terjadwal: {scheduledCount}/{cls.athletes.length}
-                              </span>
-                            </div>
+                      <div
+                        key={section.gender}
+                        className={`rounded-2xl border-2 ${sectionTheme.wrapper} overflow-hidden shadow-xs`}
+                      >
+                        <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b-2 ${sectionTheme.header}`}>
+                          <div className="flex items-center gap-2.5">
+                            <Badge className={`text-xs font-black uppercase px-3 py-1 ${sectionTheme.badge}`}>
+                              Cluster {section.gender}
+                            </Badge>
+                            <span className={`text-xs font-extrabold ${sectionTheme.metaText}`}>
+                              {section.classes.length} Kelompok Umur • {sectionTotalAthletes} Atlet
+                            </span>
                           </div>
+                          <span className="text-[11px] font-bold text-gray-600 bg-white/80 border border-gray-200 px-2.5 py-0.5 rounded-lg">
+                            {section.classes.filter((c) => c.isDrawn).length}/{section.classes.length} Sudah Drawing
+                          </span>
+                        </div>
 
-                          {/* Athlete Roster */}
-                          <div className="p-3 space-y-1.5 max-h-56 overflow-y-auto flex-1">
-                            {cls.athletes.map((ath, idx) => (
+                        <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {section.classes.map((cls) => {
+                            const chosenArena = selectedPrestasiArena[cls.key] || 'A';
+                            const classLabel = cls.className.slice(0, 120);
+                            const classAthleteIds = new Set(cls.athletes.map((a) => a.id));
+                            const isShufflingThis = isDrawingAll || drawingClassKey === cls.key;
+                            const scheduledCount = matches.filter(
+                              (m) =>
+                                m.level === 'prestasi' &&
+                                m.round === cls.initialRound &&
+                                m.group_name === classLabel &&
+                                classAthleteIds.has(m.athlete_id)
+                            ).length;
+                            const completedPrelimCount = matches.filter(
+                              (m) =>
+                                classAthleteIds.has(m.athlete_id) &&
+                                m.level === 'prestasi' &&
+                                m.round === 'penyisihan' &&
+                                m.status === 'selesai' &&
+                                (m.final_score ?? 0) > 0
+                            ).length;
+                            const drawnTimeLabel = cls.drawnAt
+                              ? new Date(cls.drawnAt).toLocaleTimeString('id-ID', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })
+                              : null;
+
+                            return (
                               <div
-                                key={ath.id}
-                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-gray-50 border border-gray-100 text-xs"
+                                key={cls.key}
+                                className={`rounded-xl border-2 border-slate-300 border-t-4 ${sectionTheme.cardTop} bg-white shadow-sm overflow-hidden flex flex-col`}
                               >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <span className="w-5 h-5 rounded-md bg-white border border-gray-200 text-[10px] font-black text-gray-700 flex items-center justify-center shrink-0">
-                                    {idx + 1}
-                                  </span>
-                                  <div className="min-w-0">
-                                    <div className="font-bold text-gray-900 truncate">
-                                      {ath.name}
-                                      {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                {/* Class Header */}
+                                <div className="p-3.5 bg-slate-100/90 border-b-2 border-slate-200 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge
+                                        variant="outline"
+                                        className={`text-[10px] font-black uppercase ${
+                                          cls.gender === 'Putra'
+                                            ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                            : cls.gender === 'Putri'
+                                              ? 'border-pink-300 bg-pink-50 text-pink-800'
+                                              : 'border-purple-300 bg-purple-50 text-purple-800'
+                                        }`}
+                                      >
+                                        {cls.gender}
+                                      </Badge>
+                                      <Badge className="bg-slate-900 text-white text-[10px] font-black uppercase">
+                                        {cls.ageGroup}
+                                      </Badge>
+                                      <Badge
+                                        variant="outline"
+                                        className={`text-[10px] font-black ${
+                                          cls.isDrawn
+                                            ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
+                                            : 'border-amber-400 bg-amber-50 text-amber-800'
+                                        }`}
+                                      >
+                                        {cls.isDrawn
+                                          ? `Sudah Drawing (#${cls.drawCount})`
+                                          : 'Belum Drawing'}
+                                      </Badge>
                                     </div>
-                                    <div className="text-[10px] text-gray-500 truncate">
-                                      {ath.contingent} • {ath.dan_level}
+
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] font-black ${
+                                        cls.isDirectFinal
+                                          ? 'border-emerald-400 bg-white text-emerald-800'
+                                          : 'border-amber-400 bg-white text-amber-900'
+                                      }`}
+                                    >
+                                      {cls.isDirectFinal
+                                        ? `Langsung Final (${cls.athletes.length} Atlet)`
+                                        : `Penyisihan → Top 8 (${cls.athletes.length} Atlet)`}
+                                    </Badge>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-600">
+                                    <span className="font-extrabold text-gray-900">
+                                      {cls.className}
+                                      {cls.isDrawn && drawnTimeLabel && (
+                                        <span className="ml-2 text-[10px] font-semibold text-emerald-700">
+                                          • Urutan Tampil Resmi ({drawnTimeLabel})
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="font-bold text-slate-700 bg-white border border-slate-300 px-2 py-0.5 rounded-md">
+                                      Terjadwal: {scheduledCount}/{cls.athletes.length}
+                                    </span>
+                                  </div>
+
+                                  {cls.hasUndrawnAthletes && (
+                                    <div className="text-[10px] font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                                      Ada peserta baru masuk setelah drawing terakhir. Klik &quot;Drawing Ulang&quot; agar ikut teracak.
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Athlete Roster / Urutan Tampil */}
+                                <div className="p-3 bg-white flex-1">
+                                  <div className="rounded-lg border border-slate-300 overflow-hidden">
+                                    <div className="flex items-center justify-between px-3 py-1.5 bg-slate-200/80 border-b border-slate-300 text-[10px] font-black uppercase tracking-wide text-slate-700">
+                                      <span>
+                                        {cls.isDrawn
+                                          ? 'Hasil Drawing — Urutan Tampil'
+                                          : 'Daftar Peserta (Urutan Abjad — Belum Di-Drawing)'}
+                                      </span>
+                                      <span>Status</span>
+                                    </div>
+                                    <div className="max-h-60 overflow-y-auto divide-y divide-slate-200">
+                                      {cls.athletes.map((ath, idx) => (
+                                        <div
+                                          key={ath.id}
+                                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                                            isShufflingThis
+                                              ? 'bg-amber-50 animate-pulse'
+                                              : idx % 2 === 0
+                                                ? 'bg-white'
+                                                : 'bg-gray-100/90'
+                                          }`}
+                                        >
+                                          <div className="flex items-center gap-2.5 min-w-0">
+                                            {cls.isDrawn ? (
+                                              <span className="px-2 h-6 rounded-md bg-[#C8102E] text-white text-[10px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                                                Tampil #{idx + 1}
+                                              </span>
+                                            ) : (
+                                              <span className="w-6 h-6 rounded-md bg-white border border-slate-300 text-[10px] font-black text-slate-700 flex items-center justify-center shrink-0 tabular-nums">
+                                                {idx + 1}
+                                              </span>
+                                            )}
+                                            <div className="min-w-0">
+                                              <div className="font-bold text-gray-900 truncate">
+                                                {ath.name}
+                                                {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                              </div>
+                                              <div className="text-[10px] text-gray-600 truncate">
+                                                {ath.contingent || '-'} • {ath.dan_level || '-'}
+                                              </div>
+                                            </div>
+                                          </div>
+                                          <Badge
+                                            variant="outline"
+                                            className={`text-[9px] shrink-0 uppercase ${
+                                              ath.verification_status === 'terverifikasi'
+                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                                : 'border-amber-300 bg-amber-50 text-amber-800'
+                                            }`}
+                                          >
+                                            {ath.verification_status}
+                                          </Badge>
+                                        </div>
+                                      ))}
                                     </div>
                                   </div>
                                 </div>
-                                <Badge
-                                  variant="outline"
-                                  className={`text-[9px] shrink-0 uppercase ${
-                                    ath.verification_status === 'terverifikasi'
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                      : 'border-amber-200 bg-amber-50 text-amber-700'
-                                  }`}
-                                >
-                                  {ath.verification_status}
-                                </Badge>
+
+                                {/* Class Drawing, Schedule & Cut-Off Footer */}
+                                <div className="px-3.5 py-2.5 bg-slate-100 border-t-2 border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={cls.isDrawn ? 'outline' : 'default'}
+                                      disabled={isShufflingThis}
+                                      onClick={() => void handleDrawPrestasiClass(cls)}
+                                      className={`h-8 text-xs font-bold ${
+                                        cls.isDrawn
+                                          ? 'bg-white border-slate-300 text-slate-800 hover:bg-slate-200/70'
+                                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                                      }`}
+                                    >
+                                      <Shuffle className={`w-3.5 h-3.5 mr-1 ${isShufflingThis ? 'animate-spin' : ''}`} />
+                                      {isShufflingThis
+                                        ? 'Mengacak...'
+                                        : cls.isDrawn
+                                          ? 'Drawing Ulang'
+                                          : 'Proses Drawing'}
+                                    </Button>
+
+                                    {cls.isDrawn && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={isShufflingThis || isResettingDrawing}
+                                        onClick={() =>
+                                          setResetDrawingTarget({
+                                            mode: 'single',
+                                            cls,
+                                            scheduledCount,
+                                          })
+                                        }
+                                        title="Batalkan hasil drawing dan kembalikan ke urutan abjad"
+                                        className="h-8 px-2.5 text-xs font-bold bg-white border-rose-300 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5 mr-1" /> Reset Drawing
+                                      </Button>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <select
+                                      value={chosenArena}
+                                      onChange={(e) =>
+                                        setSelectedPrestasiArena((prev) => ({
+                                          ...prev,
+                                          [cls.key]: e.target.value as ArenaCode,
+                                        }))
+                                      }
+                                      className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-gray-800"
+                                    >
+                                      {activeArenas.map((ar) => (
+                                        <option key={ar} value={ar}>Lapangan {ar}</option>
+                                      ))}
+                                    </select>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      onClick={() =>
+                                        handleSchedulePrestasiClass(
+                                          cls,
+                                          activeArenas.includes(chosenArena) ? chosenArena : activeArenas[0]
+                                        )
+                                      }
+                                      className="h-8 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
+                                    >
+                                      <Calendar className="w-3.5 h-3.5 mr-1" /> Jadwalkan {cls.isDirectFinal ? 'Final' : 'Penyisihan'}
+                                    </Button>
+
+                                    {completedPrelimCount > 0 && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => handleRunCutoffForClass(cls)}
+                                        className="h-8 text-xs font-bold border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                      >
+                                        <Award className="w-3.5 h-3.5 mr-1" /> Cut-Off Top 8 ({completedPrelimCount})
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
-                            ))}
-                          </div>
-
-                          {/* Class Schedule & Cut-Off Footer */}
-                          <div className="p-3 bg-gray-50 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <select
-                                value={chosenArena}
-                                onChange={(e) =>
-                                  setSelectedPrestasiArena((prev) => ({
-                                    ...prev,
-                                    [cls.key]: e.target.value as ArenaCode,
-                                  }))
-                                }
-                                className="h-8 rounded-lg border border-gray-200 bg-white px-2 text-xs font-bold text-gray-800"
-                              >
-                                {activeArenas.map((ar) => (
-                                  <option key={ar} value={ar}>Lapangan {ar}</option>
-                                ))}
-                              </select>
-                              <Button
-                                type="button"
-                                size="sm"
-                                onClick={() =>
-                                  handleSchedulePrestasiClass(
-                                    cls,
-                                    activeArenas.includes(chosenArena) ? chosenArena : activeArenas[0]
-                                  )
-                                }
-                                className="h-8 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
-                              >
-                                <Calendar className="w-3.5 h-3.5 mr-1" /> Jadwalkan {cls.isDirectFinal ? 'Final' : 'Penyisihan'}
-                              </Button>
-                            </div>
-
-                            {completedPrelimCount > 0 && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleRunCutoffForClass(cls)}
-                                className="h-8 text-xs font-bold border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
-                              >
-                                <Award className="w-3.5 h-3.5 mr-1" /> Cut-Off Top 8 ({completedPrelimCount})
-                              </Button>
-                            )}
-                          </div>
+                            );
+                          })}
                         </div>
+                      </div>
                       );
                     })}
                   </div>
@@ -3029,14 +4007,65 @@ function AdminContent() {
               </CardContent>
             </Card>
 
+            {/* Dialog Konfirmasi Reset / Batalkan Drawing */}
+            <Dialog
+              open={Boolean(resetDrawingTarget)}
+              onOpenChange={(open) => {
+                if (!open && !isResettingDrawing) setResetDrawingTarget(null);
+              }}
+            >
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-rose-700">
+                    <RotateCcw className="w-5 h-5" />
+                    <span>
+                      {resetDrawingTarget?.mode === 'all'
+                        ? 'Batalkan Semua Hasil Drawing?'
+                        : 'Batalkan Hasil Drawing Kelas?'}
+                    </span>
+                  </DialogTitle>
+                  <DialogDescription className="text-xs">
+                    {resetDrawingTarget?.mode === 'all'
+                      ? `Urutan Tampil resmi untuk ${resetDrawingTarget.classes.length} kelas yang sudah di-drawing akan dibatalkan dan dikembalikan ke urutan abjad (Belum Drawing).`
+                      : `Urutan Tampil resmi kelas "${resetDrawingTarget?.cls.className}" akan dibatalkan dan daftar peserta akan dikembalikan ke urutan abjad (Belum Drawing).`}
+                  </DialogDescription>
+                </DialogHeader>
+                {resetDrawingTarget?.mode === 'single' && resetDrawingTarget.scheduledCount > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                    Catatan: Kelas ini sudah memiliki <strong>{resetDrawingTarget.scheduledCount} partai terjadwal</strong>. Reset drawing hanya membatalkan urutan tampil pada bagan dan tidak menghapus jadwal partai yang sudah dibuat.
+                  </div>
+                )}
+                <DialogFooter className="gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isResettingDrawing}
+                    onClick={() => setResetDrawingTarget(null)}
+                    className="text-xs font-bold"
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isResettingDrawing}
+                    onClick={() => void handleConfirmResetDrawing()}
+                    className="text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isResettingDrawing ? 'animate-spin' : ''}`} />
+                    {isResettingDrawing ? 'Mereset Drawing...' : 'Ya, Batalkan Drawing'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
             <Card className="border-t-4 border-t-amber-500">
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
                   <GitBranch className="w-5 h-5 text-amber-500" />
-                  Otomatisasi Cut-Off Final & Pengelompokan Pemula
+                  Otomatisasi Cut-Off Final (Prestasi)
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Sesuai spesifikasi WT: Cut-Off diproses terpisah untuk setiap kelas Prestasi (Usia • Gender • Tipe Poomsae) agar tidak tercampur, lalu Top 8 diurutkan dari nilai terkecil ke terbesar.
+                  Sesuai spesifikasi WT: Cut-Off diproses terpisah untuk setiap kelas Prestasi (Gender • Kelompok Umur) agar tidak tercampur, lalu Top 8 diurutkan dari nilai terkecil ke terbesar.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -3047,88 +4076,614 @@ function AdminContent() {
                       Sistem akan mengambil Top 8 dari masing-masing kelas Prestasi di Lapangan {selectedArenaConsole}, lalu membentuk partai final yang diurutkan dari nilai terkecil ke terbesar.
                     </p>
                   </div>
-                  <Button 
-                    onClick={handleRunCutoff} 
+                  <Button
+                    onClick={handleRunCutoff}
                     className="text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
                   >
                     <Award className="w-4 h-4 mr-1.5" /> Proses 8 Besar Final Lapangan {selectedArenaConsole}
                   </Button>
                 </div>
-
-                {/* Pemula Grouping Section */}
-                <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h4 className="font-black text-sm text-emerald-950">Pengelompokan Otomatis Kategori Pemula (Pool 3 Orang)</h4>
-                      <p className="text-xs text-emerald-800 mt-0.5">
-                        Sesuai spesifikasi, atlet Festival/Pemula dikelompokkan per 3 orang. Semua atlet dalam grup berhak memperoleh medali (Emas, Perak, Perunggu).
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        onClick={handleGeneratePemulaPools}
-                        className="text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white"
-                      >
-                        <Users className="w-4 h-4 mr-1.5" /> Bentuk Pool Pemula
-                      </Button>
-                    </div>
-                  </div>
-
-                  {pemulaGroups.length > 0 && (
-                    <div className="space-y-4 pt-2 border-t border-emerald-200">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-emerald-900">
-                          Terbentuk {pemulaGroups.length} Pool Grup:
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-emerald-800 font-medium">Jadwalkan ke:</span>
-                          {activeArenas.map(ar => (
-                            <Button
-                              key={ar}
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleSchedulePemulaPools(ar)}
-                              className="h-7 text-xs font-bold bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100"
-                            >
-                              Lap {ar}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {pemulaGroups.map((grp, gIdx) => (
-                          <div key={gIdx} className="bg-white rounded-xl p-3 border border-emerald-100 shadow-xs space-y-2">
-                            <div className="font-black text-xs text-emerald-900 pb-1 border-b border-gray-100 flex items-center justify-between">
-                              <span>{grp.groupName}</span>
-                              <Badge variant="outline" className="text-[9px] bg-emerald-50 text-emerald-700 border-emerald-200">
-                                {grp.athletes.length} Atlet
-                              </Badge>
-                            </div>
-                            <div className="space-y-1.5 text-xs">
-                              {grp.athletes.map((ath, aIdx) => {
-                                const medalInfo = determinePemulaMedal(aIdx + 1);
-                                return (
-                                  <div key={ath.id} className="flex items-center justify-between bg-gray-50 p-1.5 rounded-lg">
-                                    <div className="min-w-0 pr-2">
-                                      <div className="font-bold text-gray-900 truncate">{ath.name}</div>
-                                      <div className="text-[10px] text-gray-500 truncate">{ath.contingent}</div>
-                                    </div>
-                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded border shrink-0 ${medalInfo.color}`}>
-                                      {medalInfo.medal}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
               </CardContent>
             </Card>
+          </div>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 5B: BAGAN PEMULA / FESTIVAL */}
+        {/* ============================================================ */}
+        {activeTab === 'pemula' && (
+          <div className="space-y-6">
+            <Card className="border-t-4 border-t-emerald-600">
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Users className="w-5 h-5 text-emerald-600" />
+                      Bagan Pemula / Festival
+                    </CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Atlet Poomsae Pemula dikelompokkan berdasarkan <strong>Jenis Kelamin (Gender)</strong> dan <strong>Kelompok Umur</strong>, lalu dibagi otomatis ke dalam <strong>Pool ({pemulaPoolSize} atlet per pool)</strong> agar setiap peserta berhak memperoleh medali (Emas, Perak, Perunggu).
+                    </CardDescription>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="bg-emerald-50 border-emerald-200 text-emerald-800 text-xs font-black px-2.5 py-1">
+                      {filteredPemulaClasses.length} Kelas • {totalFilteredPemulaPools} Pool • {totalFilteredPemulaAthletes} Atlet • {drawnPemulaClassCount} Sudah Drawing
+                    </Badge>
+
+                    {/* Ukuran Pool Selector */}
+                    <div className="flex items-center gap-1 bg-slate-100 border border-slate-300 rounded-lg p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPemulaPoolSize(3)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                          pemulaPoolSize === 3
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        3 Atlet / Pool
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPemulaPoolSize(4)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                          pemulaPoolSize === 4
+                            ? 'bg-emerald-700 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        4 Atlet / Pool
+                      </button>
+                    </div>
+
+                    {filteredPemulaClasses.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isDrawingAllPemula || drawingPemulaClassKey !== null || isResettingPemulaDrawing}
+                        onClick={() => void handleDrawAllPemulaClasses(filteredPemulaClasses)}
+                        className="h-8 px-3 text-xs font-black bg-emerald-700 hover:bg-emerald-800 text-white"
+                      >
+                        <Shuffle className={`w-3.5 h-3.5 mr-1.5 ${isDrawingAllPemula ? 'animate-spin' : ''}`} />
+                        {isDrawingAllPemula ? 'Mengundi Semua...' : 'Proses Drawing Semua'}
+                      </Button>
+                    )}
+
+                    {drawnPemulaClassCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isDrawingAllPemula || drawingPemulaClassKey !== null || isResettingPemulaDrawing}
+                        onClick={() =>
+                          setResetPemulaDrawingTarget({
+                            mode: 'all',
+                            classes: filteredPemulaClasses.filter((c) => c.isDrawn),
+                          })
+                        }
+                        className="h-8 px-3 text-xs font-bold border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                        Reset Drawing Semua ({drawnPemulaClassCount})
+                      </Button>
+                    )}
+
+                    {filteredPemulaClasses.length > 0 && (
+                      <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-xl px-2.5 py-1">
+                        <span className="text-[11px] font-bold text-gray-600">Jadwalkan Semua ke:</span>
+                        {activeArenas.map((ar) => (
+                          <Button
+                            key={ar}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleScheduleAllPemulaClasses(filteredPemulaClasses, ar)}
+                            className="h-7 px-2 text-[11px] font-bold bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                          >
+                            Lap {ar}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </CardHeader>
+
+              <CardContent className="space-y-5">
+                {/* Filter Bar: Gender, Kelompok Umur, Status Drawing */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      1. Jenis Kelamin (Gender)
+                    </label>
+                    <select
+                      value={pemulaGenderFilter}
+                      onChange={(e) => setPemulaGenderFilter(e.target.value as 'ALL' | 'Putra' | 'Putri' | 'Campuran')}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Gender</option>
+                      <option value="Putra">Putra</option>
+                      <option value="Putri">Putri</option>
+                      <option value="Campuran">Campuran</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      2. Kelompok Umur
+                    </label>
+                    <select
+                      value={effectivePemulaAgeFilter}
+                      onChange={(e) => setPemulaAgeFilter(e.target.value)}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Kelompok Umur ({availablePemulaAges.length})</option>
+                      {availablePemulaAges.map((age) => (
+                        <option key={age} value={age}>
+                          {age}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1">
+                      3. Status Drawing
+                    </label>
+                    <select
+                      value={pemulaDrawFilter}
+                      onChange={(e) => setPemulaDrawFilter(e.target.value as 'ALL' | 'DRAWN' | 'UNDRAWN')}
+                      className="w-full h-9 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold"
+                    >
+                      <option value="ALL">Semua Status Drawing</option>
+                      <option value="DRAWN">Sudah Drawing</option>
+                      <option value="UNDRAWN">Belum Drawing</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(pemulaGenderFilter !== 'ALL' || effectivePemulaAgeFilter !== 'ALL' || pemulaDrawFilter !== 'ALL') && (
+                  <div className="flex items-center justify-between text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 px-3 py-2 rounded-xl">
+                    <span>
+                      Menampilkan <strong>{filteredPemulaClasses.length}</strong> kelas ({totalFilteredPemulaPools} pool • {totalFilteredPemulaAthletes} atlet) sesuai filter aktif.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPemulaGenderFilter('ALL');
+                        setPemulaAgeFilter('ALL');
+                        setPemulaDrawFilter('ALL');
+                      }}
+                      className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Reset Filter
+                    </button>
+                  </div>
+                )}
+
+                {/* Grouped Pemula Bracket Cards by Gender -> Kelompok Umur -> Pool Boxes */}
+                {pemulaClasses.length === 0 ? (
+                  <div className="p-10 text-center rounded-2xl border-2 border-dashed border-gray-300 bg-gray-50 space-y-3">
+                    <Users className="w-10 h-10 text-emerald-400 mx-auto" />
+                    <div>
+                      <div className="text-sm font-black text-gray-800">
+                        Belum Ada Atlet Poomsae Pemula / Festival
+                      </div>
+                      <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
+                        Tambahkan atlet Poomsae dengan tingkatan <strong>Pemula / Festival</strong> pada menu Pendaftaran Atlet atau import Excel di Verifikasi Atlet agar otomatis dikelompokkan menjadi Pool di sini.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <Link href="/admin?tab=pendaftaran">
+                        <Button type="button" size="sm" className="text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white">
+                          <UserPlus className="w-3.5 h-3.5 mr-1.5" /> Buka Pendaftaran Atlet
+                        </Button>
+                      </Link>
+                      <Link href="/admin?tab=verifikasi">
+                        <Button type="button" size="sm" variant="outline" className="text-xs font-bold bg-white">
+                          <Shield className="w-3.5 h-3.5 mr-1.5" /> Buka Verifikasi Atlet
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                ) : filteredPemulaClasses.length === 0 ? (
+                  <div className="p-8 text-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 text-xs text-gray-500">
+                    Tidak ada kelas Bagan Pemula yang sesuai dengan kombinasi filter Gender / Kelompok Umur / Status Drawing.
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {pemulaClassesByGender.map((section) => {
+                      const sectionTotalAthletes = section.classes.reduce((sum, c) => sum + c.athletes.length, 0);
+                      const sectionTotalPools = section.classes.reduce((sum, c) => sum + c.pools.length, 0);
+                      const sectionDrawnCount = section.classes.filter((c) => c.isDrawn).length;
+                      const genderWrapper =
+                        section.gender === 'Putra'
+                          ? 'border-blue-300 bg-blue-50/40'
+                          : section.gender === 'Putri'
+                            ? 'border-pink-300 bg-pink-50/40'
+                            : 'border-violet-300 bg-violet-50/40';
+                      const genderHeaderBg =
+                        section.gender === 'Putra'
+                          ? 'bg-blue-100/90 border-blue-200 text-blue-950'
+                          : section.gender === 'Putri'
+                            ? 'bg-pink-100/90 border-pink-200 text-pink-950'
+                            : 'bg-violet-100/90 border-violet-200 text-violet-950';
+                      const genderAccent =
+                        section.gender === 'Putra'
+                          ? 'bg-blue-600 text-white'
+                          : section.gender === 'Putri'
+                            ? 'bg-pink-600 text-white'
+                            : 'bg-violet-600 text-white';
+
+                      return (
+                        <section
+                          key={section.gender}
+                          className={`rounded-2xl border-2 ${genderWrapper} shadow-sm overflow-hidden`}
+                        >
+                          {/* Gender Cluster Header */}
+                          <div className={`px-4 py-3 border-b-2 ${genderHeaderBg} flex flex-wrap items-center justify-between gap-2`}>
+                            <div className="flex items-center gap-2.5">
+                              <span className={`px-3 py-1 rounded-lg text-xs font-black tracking-wide uppercase shadow-xs ${genderAccent}`}>
+                                Cluster {section.gender}
+                              </span>
+                              <span className="text-xs font-extrabold">
+                                {section.classes.length} Kelompok Umur • {sectionTotalPools} Pool • {sectionTotalAthletes} Atlet Pemula
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-bold bg-white/90 border border-gray-300 text-gray-800 px-2.5 py-1 rounded-lg">
+                              {sectionDrawnCount} / {section.classes.length} Kelas Sudah Drawing
+                            </span>
+                          </div>
+
+                          {/* Kelompok Umur Class Cards inside Gender Cluster */}
+                          <div className="p-4 space-y-5">
+                            {section.classes.map((cls) => {
+                              const arenaChoice = selectedPemulaArena[cls.key] || activeArenas[0] || 'A';
+                              const classPemulaMatches = matches.filter(
+                                (m) =>
+                                  (m.level === 'pemula' || m.category_type === 'festival') &&
+                                  m.category_type !== 'speed_kick' &&
+                                  cls.athletes.some((a) => a.id === m.athlete_id)
+                              );
+                              const scheduledByAthlete = new Map(
+                                classPemulaMatches.map((m) => [m.athlete_id, m])
+                              );
+                              const scheduledCount = scheduledByAthlete.size;
+                              const isDrawingThis = drawingPemulaClassKey === cls.key;
+
+                              return (
+                                <div
+                                  key={cls.key}
+                                  className={`rounded-xl border-2 bg-white shadow-sm overflow-hidden flex flex-col border-t-4 ${
+                                    cls.isDrawn
+                                      ? 'border-emerald-300 border-t-emerald-600'
+                                      : 'border-slate-300 border-t-amber-500'
+                                  }`}
+                                >
+                                  {/* Class Header */}
+                                  <div className="px-4 py-3 bg-slate-100/90 border-b-2 border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-black text-sm text-slate-900">
+                                          {cls.ageGroup}
+                                        </span>
+                                        <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                          {cls.gender} • Pemula
+                                        </span>
+                                        <Badge variant="outline" className="text-[10px] font-black bg-white border-slate-300 text-slate-800">
+                                          {cls.pools.length} Pool • {cls.athletes.length} Atlet
+                                        </Badge>
+                                        {cls.isDrawn ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
+                                            ✓ Sudah Drawing (#{cls.drawCount})
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-amber-50 text-amber-800 border-amber-300">
+                                            Belum Drawing (Urutan Abjad)
+                                          </Badge>
+                                        )}
+                                        {scheduledCount > 0 && (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-blue-50 text-blue-800 border-blue-300">
+                                            {scheduledCount}/{cls.athletes.length} Terjadwal
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      {cls.isDrawn && cls.drawnAt && (
+                                        <div className="text-[10px] text-slate-600 font-medium">
+                                          Diundi pada {new Date(cls.drawnAt).toLocaleString('id-ID')}
+                                          {cls.drawnBy ? ` oleh ${cls.drawnBy}` : ''}
+                                          {cls.hasUndrawnAthletes ? ' • Ada atlet baru belum masuk undian!' : ''}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {/* Per-Class Controls */}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={isDrawingThis || isDrawingAllPemula || isResettingPemulaDrawing}
+                                        onClick={() => void handleDrawPemulaClass(cls)}
+                                        className={`h-8 px-3 text-xs font-black ${
+                                          cls.isDrawn
+                                            ? 'bg-slate-800 hover:bg-slate-900 text-white'
+                                            : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                        }`}
+                                      >
+                                        <Shuffle className={`w-3.5 h-3.5 mr-1.5 ${isDrawingThis ? 'animate-spin' : ''}`} />
+                                        {isDrawingThis
+                                          ? 'Mengundi...'
+                                          : cls.isDrawn
+                                            ? 'Drawing Ulang'
+                                            : 'Proses Drawing'}
+                                      </Button>
+
+                                      {cls.isDrawn && (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={isDrawingThis || isDrawingAllPemula || isResettingPemulaDrawing}
+                                          onClick={() =>
+                                            setResetPemulaDrawingTarget({
+                                              mode: 'single',
+                                              cls,
+                                              scheduledCount,
+                                            })
+                                          }
+                                          className="h-8 px-2.5 text-xs font-bold border-rose-300 text-rose-700 bg-rose-50 hover:bg-rose-100"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                                          Reset Drawing
+                                        </Button>
+                                      )}
+
+                                      <div className="flex items-center gap-1.5 pl-1 border-l border-slate-300">
+                                        <select
+                                          value={arenaChoice}
+                                          onChange={(e) =>
+                                            setSelectedPemulaArena((prev) => ({
+                                              ...prev,
+                                              [cls.key]: e.target.value as ArenaCode,
+                                            }))
+                                          }
+                                          className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-bold text-slate-800"
+                                        >
+                                          {activeArenas.map((ar) => (
+                                            <option key={ar} value={ar}>
+                                              Lap {ar}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          onClick={() => handleSchedulePemulaClass(cls, arenaChoice)}
+                                          className="h-8 px-3 text-xs font-black bg-white border-emerald-400 text-emerald-800 hover:bg-emerald-50"
+                                        >
+                                          <Calendar className="w-3.5 h-3.5 mr-1" />
+                                          Jadwalkan Kelas
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Pool Grid inside Class Card */}
+                                  <div className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 bg-slate-50/50">
+                                    {cls.pools.map((pool) => {
+                                      const poolScheduledCount = pool.athletes.filter((a) =>
+                                        scheduledByAthlete.has(a.id)
+                                      ).length;
+                                      const poolStanding = evaluatePemulaPoolStandings(pool, matches, settings);
+                                      return (
+                                        <div
+                                          key={pool.groupName}
+                                          className={`bg-white rounded-xl border-2 shadow-xs overflow-hidden flex flex-col ${
+                                            poolStanding.isPoolCompleted
+                                              ? 'border-amber-400'
+                                              : 'border-emerald-400'
+                                          }`}
+                                        >
+                                          <div
+                                            className={`px-3.5 py-2.5 border-b-2 flex items-center justify-between gap-2 ${
+                                              poolStanding.isPoolCompleted
+                                                ? 'bg-amber-50/90 border-amber-200'
+                                                : 'bg-emerald-100/80 border-emerald-200'
+                                            }`}
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="font-black text-xs text-emerald-950 truncate">
+                                                {pool.poolCode} • {cls.ageGroup}
+                                              </div>
+                                              <div className="text-[10px] font-semibold text-emerald-800">
+                                                {poolStanding.isPoolCompleted ? (
+                                                  <span className="text-amber-900 font-black">
+                                                    ✓ Penilaian Selesai ({poolStanding.completedCount}/{poolStanding.totalCount})
+                                                  </span>
+                                                ) : (
+                                                  <span>
+                                                    {cls.gender} • Dinilai {poolStanding.completedCount}/{poolStanding.totalCount}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              {poolStanding.isPoolCompleted ? (
+                                                <Badge variant="outline" className="text-[10px] font-black bg-amber-100 text-amber-950 border-amber-300">
+                                                  Hasil Juara
+                                                </Badge>
+                                              ) : poolScheduledCount === pool.athletes.length ? (
+                                                <Badge variant="outline" className="text-[10px] font-black bg-white text-emerald-800 border-emerald-300">
+                                                  ✓ Terjadwal
+                                                </Badge>
+                                              ) : (
+                                                <Button
+                                                  type="button"
+                                                  size="sm"
+                                                  variant="outline"
+                                                  onClick={() =>
+                                                    handleScheduleSinglePemulaPool(cls, pool, arenaChoice)
+                                                  }
+                                                  className="h-6 px-2 text-[10px] font-black bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50"
+                                                >
+                                                  + Lap {arenaChoice}
+                                                </Button>
+                                              )}
+                                            </div>
+                                          </div>
+
+                                          <div className="divide-y divide-gray-200 text-xs flex-1">
+                                            {pool.athletes.map((ath, aIdx) => {
+                                              const standing = poolStanding.byAthleteId[ath.id];
+                                              const scheduledMatch = scheduledByAthlete.get(ath.id);
+                                              return (
+                                                <div
+                                                  key={ath.id}
+                                                  className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                                                    aIdx % 2 === 0 ? 'bg-white' : 'bg-gray-100/90'
+                                                  }`}
+                                                >
+                                                  <div className="flex items-center gap-2 min-w-0 pr-1">
+                                                    <span
+                                                      className={`w-6 h-6 rounded-md border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
+                                                        cls.isDrawn
+                                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                                          : 'bg-white text-gray-700 border-gray-300'
+                                                      }`}
+                                                    >
+                                                      {aIdx + 1}
+                                                    </span>
+                                                    <div className="min-w-0">
+                                                      <div className="font-bold text-gray-900 truncate">
+                                                        {ath.name}
+                                                        {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                                      </div>
+                                                      <div className="text-[10px] text-gray-600 truncate">
+                                                        {ath.contingent}
+                                                        {ath.dan_level ? ` • ${ath.dan_level}` : ''}
+                                                      </div>
+                                                    </div>
+                                                  </div>
+
+                                                  <div className="flex items-center gap-1 shrink-0">
+                                                    {poolStanding.isPoolCompleted && standing?.medalInfo && standing.juaraLabel ? (
+                                                      <>
+                                                        {standing.score !== null && (
+                                                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-300 tabular-nums">
+                                                            {formatScore(standing.score)}
+                                                          </span>
+                                                        )}
+                                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded border whitespace-nowrap ${standing.medalInfo.color}`}>
+                                                          {standing.juaraLabel} • {standing.medalInfo.medal}
+                                                        </span>
+                                                      </>
+                                                    ) : standing?.isScored && standing.score !== null ? (
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
+                                                        Skor {formatScore(standing.score)}
+                                                      </span>
+                                                    ) : standing?.isInProgress ? (
+                                                      <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300">
+                                                        Sedang Dinilai
+                                                      </span>
+                                                    ) : scheduledMatch ? (
+                                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                                                        Lap {scheduledMatch.arena_code}
+                                                      </span>
+                                                    ) : (
+                                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-100 text-gray-500 border border-gray-200">
+                                                        Menunggu
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Confirmation Dialog: Reset / Batalkan Drawing Pemula */}
+            <Dialog
+              open={resetPemulaDrawingTarget !== null}
+              onOpenChange={(open) => {
+                if (!open && !isResettingPemulaDrawing) setResetPemulaDrawingTarget(null);
+              }}
+            >
+              <DialogContent className="max-w-md">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-rose-700">
+                    <RotateCcw className="w-5 h-5" />
+                    Batalkan Drawing Bagan Pemula?
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-gray-600 pt-1">
+                    {resetPemulaDrawingTarget?.mode === 'single' ? (
+                      <>
+                        Hasil drawing &amp; susunan pool pada kelas Pemula{' '}
+                        <strong className="text-gray-900">{resetPemulaDrawingTarget.cls.className}</strong> akan
+                        dihapus. Urutan atlet akan dikembalikan ke urutan abjad (<em>Belum Drawing</em>).
+                      </>
+                    ) : resetPemulaDrawingTarget?.mode === 'all' ? (
+                      <>
+                        Hasil drawing untuk{' '}
+                        <strong className="text-gray-900">
+                          {resetPemulaDrawingTarget.classes.length} kelas Bagan Pemula
+                        </strong>{' '}
+                        yang sedang tampil akan dihapus sekaligus dan dikembalikan ke urutan abjad (
+                        <em>Belum Drawing</em>).
+                      </>
+                    ) : null}
+                  </DialogDescription>
+                </DialogHeader>
+
+                {resetPemulaDrawingTarget?.mode === 'single' &&
+                  resetPemulaDrawingTarget.scheduledCount > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Saat ini sudah ada <strong>{resetPemulaDrawingTarget.scheduledCount} partai</strong> terjadwal
+                        pada kelas ini. Membatalkan drawing hanya mereset susunan pool &amp; urutan tampil (partai yang
+                        sudah masuk jadwal lapangan tidak ikut terhapus).
+                      </span>
+                    </div>
+                  )}
+
+                <DialogFooter className="gap-2 sm:gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isResettingPemulaDrawing}
+                    onClick={() => setResetPemulaDrawingTarget(null)}
+                    className="text-xs font-bold"
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isResettingPemulaDrawing}
+                    onClick={() => void handleConfirmResetPemulaDrawing()}
+                    className="text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isResettingPemulaDrawing ? 'animate-spin' : ''}`} />
+                    {isResettingPemulaDrawing ? 'Mereset Drawing...' : 'Ya, Batalkan Drawing'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         )}
 
@@ -3139,6 +4694,12 @@ function AdminContent() {
           const scoredMatches = [...matches]
             .filter(m => (m.final_score ?? 0) > 0 || (m.speed_kick_total_points ?? 0) > 0 || m.status === 'selesai')
             .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
+
+          const maxJudgeCount = Math.max(
+            settings.judges_per_session === 5 ? 5 : 3,
+            ...scoredMatches.map((m) => getMatchJudgeScoreBreakdown(m, settings).positions.length)
+          );
+          const judgeCols = Array.from({ length: maxJudgeCount }, (_, i) => `J${i + 1}`);
 
           return (
             <div className="space-y-6">
@@ -3151,7 +4712,7 @@ function AdminContent() {
                         Klasemen Live & Rekapitulasi Kejuaraan
                       </CardTitle>
                       <CardDescription className="text-xs">
-                        Peringkat atlet terkini, cetak lembar nilai resmi bertanda tangan, dan ekspor CSV/Excel.
+                        Peringkat atlet terkini beserta rincian skor tiap juri dan rata-rata total semua juri.
                       </CardDescription>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -3182,62 +4743,98 @@ function AdminContent() {
                           <th className="py-2.5 px-3">Partai</th>
                           <th className="py-2.5 px-3">Nama Atlet</th>
                           <th className="py-2.5 px-3">Kategori</th>
+                          {judgeCols.map((pos) => (
+                            <th key={pos} className="py-2.5 px-2 text-center">{pos}</th>
+                          ))}
                           <th className="py-2.5 px-3 text-center">Form 1</th>
                           <th className="py-2.5 px-3 text-center">Form 2</th>
-                          <th className="py-2.5 px-3 text-center">Skor Akhir</th>
+                          <th className="py-2.5 px-3 text-center">Rata-rata</th>
                           <th className="py-2.5 px-3 text-center">Medali</th>
                           <th className="py-2.5 px-3 text-center">Aksi</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-100">
-                        {scoredMatches.map((m, idx) => (
-                          <tr key={m.id} className="hover:bg-gray-50">
-                            <td className="py-3 px-3 font-black text-sm">
-                              {idx === 0 && <span className="text-amber-500">🥇 1</span>}
-                              {idx === 1 && <span className="text-slate-400">🥈 2</span>}
-                              {idx === 2 && <span className="text-amber-700">🥉 3</span>}
-                              {idx > 2 && idx + 1}
-                            </td>
-                            <td className="py-3 px-3 font-bold">#{m.match_number} (Lap {m.arena_code})</td>
-                            <td className="py-3 px-3">
-                              <div className="font-bold text-gray-900">{m.athlete?.name}</div>
-                              {m.athlete?.athlete2_name && (
-                                <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
-                              )}
-                              <div className="text-[10px] text-gray-500">{m.athlete?.contingent}</div>
-                            </td>
-                            <td className="py-3 px-3 font-semibold text-gray-700">{m.category_name}</td>
-                            <td className="py-3 px-3 text-center font-mono">
-                              {m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}
-                            </td>
-                            <td className="py-3 px-3 text-center font-mono">
-                              {m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}
-                            </td>
-                            <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
-                              {m.final_score !== null && m.final_score !== undefined ? m.final_score.toFixed(3) : '-'}
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 font-bold text-[10px]">EMAS</Badge>}
-                              {idx === 1 && <Badge variant="secondary" className="font-bold text-[10px]">PERAK</Badge>}
-                              {idx === 2 && <Badge variant="outline" className="border-amber-700 text-amber-800 font-bold text-[10px]">PERUNGGU</Badge>}
-                              {idx > 2 && <span className="text-gray-400 text-[10px]">-</span>}
-                            </td>
-                            <td className="py-3 px-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => setScoreToClear(m)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
-                                title="Hapus hasil penilaian partai ini"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Hapus</span>
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {scoredMatches.map((m, idx) => {
+                          const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+                          return (
+                            <tr key={m.id} className="hover:bg-gray-50">
+                              <td className="py-3 px-3 font-black text-sm">
+                                {idx === 0 && <span className="text-amber-500">🥇 1</span>}
+                                {idx === 1 && <span className="text-slate-400">🥈 2</span>}
+                                {idx === 2 && <span className="text-amber-700">🥉 3</span>}
+                                {idx > 2 && idx + 1}
+                              </td>
+                              <td className="py-3 px-3 font-bold">#{m.match_number} (Lap {m.arena_code})</td>
+                              <td className="py-3 px-3">
+                                <div className="font-bold text-gray-900">{m.athlete?.name}</div>
+                                {m.athlete?.athlete2_name && (
+                                  <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
+                                )}
+                                <div className="text-[10px] text-gray-500">{m.athlete?.contingent}</div>
+                              </td>
+                              <td className="py-3 px-3 font-semibold text-gray-700">{m.category_name}</td>
+                              {judgeCols.map((pos) => {
+                                const j = breakdown.perJudge.find((item) => item.position === pos);
+                                if (!j || !j.hasScore) {
+                                  return (
+                                    <td key={pos} className="py-3 px-2 text-center font-mono text-gray-300">-</td>
+                                  );
+                                }
+                                return (
+                                  <td
+                                    key={pos}
+                                    className="py-3 px-2 text-center font-mono"
+                                    title={j.judgeName ? `${pos}: ${j.judgeName}` : pos}
+                                  >
+                                    <div className="font-bold text-gray-800">
+                                      {breakdown.isSpeedKick
+                                        ? `${(j.speedKickPoints ?? 0).toFixed(1)}`
+                                        : (j.combinedScore ?? 0).toFixed(3)}
+                                    </div>
+                                    {j.judgeName && (
+                                      <div className="text-[9px] text-gray-400 truncate max-w-[70px] mx-auto font-sans">
+                                        {j.judgeName}
+                                      </div>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                              <td className="py-3 px-3 text-center font-mono">
+                                {breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono">
+                                {breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
+                                {breakdown.overallAverage !== null
+                                  ? breakdown.isSpeedKick
+                                    ? `${breakdown.overallAverage.toFixed(2)} pts`
+                                    : breakdown.overallAverage.toFixed(3)
+                                  : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center">
+                                {idx === 0 && <Badge variant="default" className="bg-amber-400 text-amber-950 font-bold text-[10px]">EMAS</Badge>}
+                                {idx === 1 && <Badge variant="secondary" className="font-bold text-[10px]">PERAK</Badge>}
+                                {idx === 2 && <Badge variant="outline" className="border-amber-700 text-amber-800 font-bold text-[10px]">PERUNGGU</Badge>}
+                                {idx > 2 && <span className="text-gray-400 text-[10px]">-</span>}
+                              </td>
+                              <td className="py-3 px-3 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => setScoreToClear(m)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
+                                  title="Hapus hasil penilaian partai ini"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Hapus</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                         {scoredMatches.length === 0 && (
                           <tr>
-                            <td colSpan={9} className="py-8 text-center text-gray-400 italic">
+                            <td colSpan={9 + judgeCols.length} className="py-8 text-center text-gray-400 italic">
                               Belum ada skor pertandingan yang masuk.
                             </td>
                           </tr>

@@ -1,9 +1,34 @@
 import { Match, TournamentSettings } from '@/types/database';
+import { getMatchJudgeScoreBreakdown } from '@/lib/bracket-logic';
+
+function escapeCsvCell(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 /**
- * Generates and triggers download of CSV recap file
+ * Generates and triggers download of CSV recap file including every judge's score and total average
  */
-export function exportMatchesToCSV(matches: Match[], tournamentName: string, filename?: string) {
+export function exportMatchesToCSV(
+  matches: Match[],
+  tournamentName: string,
+  filename?: string,
+  settings?: TournamentSettings
+) {
+  const maxJudgeCount = Math.max(
+    settings?.judges_per_session === 5 ? 5 : 3,
+    ...matches.map((m) => getMatchJudgeScoreBreakdown(m, settings).positions.length)
+  );
+  const judgeCols = Array.from({ length: maxJudgeCount }, (_, i) => `J${i + 1}`);
+
   const headers = [
     'No. Partai',
     'Arena',
@@ -19,40 +44,73 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
     'Status',
     'Poomsae 1 / Target',
     'Poomsae 2',
-    'Nilai Form 1',
-    'Nilai Form 2',
-    'Nilai Akhir',
-    'Poin Speed Kick'
+    ...judgeCols.map((pos) => `Nilai ${pos}`),
+    'Jumlah Juri',
+    'Nama Juri',
+    'Rata-rata Form 1',
+    'Rata-rata Form 2',
+    'Rata-rata Total Semua Juri',
+    'Rata-rata Poin Speed Kick',
   ];
 
-  const rows = matches.map(m => [
-    m.match_number,
-    `Lapangan ${m.arena_code}`,
-    m.category_type === 'speed_kick' ? 'SPEED KICKING' : 'POOMSAE',
-    m.round.toUpperCase(),
-    `"${m.category_name}"`,
-    m.category_type === 'speed_kick' ? '-' : (m.level ? m.level.toUpperCase() : '-'),
-    m.participation_type.toUpperCase(),
-    `"${m.athlete?.name || '-'}"`,
-    `"${m.athlete?.athlete2_name || '-'}"`,
-    `"${m.athlete?.contingent || '-'}"`,
-    `"${m.athlete?.province || '-'}"`,
-    m.status.toUpperCase(),
-    `"${m.poomsae_1 || '-'}"`,
-    `"${m.poomsae_2 || '-'}"`,
-    m.form1_final_score !== undefined && m.form1_final_score !== null ? m.form1_final_score.toFixed(3) : '-',
-    m.form2_final_score !== undefined && m.form2_final_score !== null ? m.form2_final_score.toFixed(3) : '-',
-    m.final_score !== undefined && m.final_score !== null ? m.final_score.toFixed(3) : '-',
-    m.speed_kick_total_points || 0,
-  ]);
+  const rows = matches.map((m) => {
+    const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+    const judgeScoreCells = judgeCols.map((pos) => {
+      const item = breakdown.perJudge.find((j) => j.position === pos);
+      if (!item || !item.hasScore) return '-';
+      if (breakdown.isSpeedKick) {
+        return (item.speedKickPoints ?? 0).toFixed(1);
+      }
+      if (item.form1Score !== null && item.form2Score !== null) {
+        return escapeCsvCell(
+          `${(item.combinedScore ?? 0).toFixed(3)} (F1:${item.form1Score.toFixed(2)} / F2:${item.form2Score.toFixed(2)})`
+        );
+      }
+      return (item.combinedScore ?? 0).toFixed(3);
+    });
+    const judgeNamesText = breakdown.perJudge
+      .filter((j) => j.hasScore)
+      .map((j) => `${j.position}: ${j.judgeName || '-'}`)
+      .join(' | ');
 
-  const csvContent = '\uFEFF' + [
-    `"REKAPITULASI HASIL PERTANDINGAN - ${tournamentName.toUpperCase()}"`,
-    `"Tanggal Ekspor: ${new Date().toLocaleString('id-ID')}"`,
-    '',
-    headers.join(','),
-    ...rows.map(r => r.join(','))
-  ].join('\r\n');
+    return [
+      m.match_number,
+      `Lapangan ${m.arena_code}`,
+      m.category_type === 'speed_kick' ? 'SPEED KICKING' : 'POOMSAE',
+      m.round.toUpperCase(),
+      escapeCsvCell(m.category_name),
+      m.category_type === 'speed_kick' ? '-' : m.level ? m.level.toUpperCase() : '-',
+      m.participation_type.toUpperCase(),
+      escapeCsvCell(m.athlete?.name || '-'),
+      escapeCsvCell(m.athlete?.athlete2_name || '-'),
+      escapeCsvCell(m.athlete?.contingent || '-'),
+      escapeCsvCell(m.athlete?.province || '-'),
+      m.status.toUpperCase(),
+      escapeCsvCell(m.poomsae_1 || '-'),
+      escapeCsvCell(m.poomsae_2 || '-'),
+      ...judgeScoreCells,
+      breakdown.submittedJudgeCount,
+      escapeCsvCell(judgeNamesText || '-'),
+      breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-',
+      breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-',
+      breakdown.overallAverage !== null
+        ? breakdown.isSpeedKick
+          ? breakdown.overallAverage.toFixed(2)
+          : breakdown.overallAverage.toFixed(3)
+        : '-',
+      breakdown.isSpeedKick && breakdown.overallAverage !== null ? breakdown.overallAverage.toFixed(2) : '-',
+    ];
+  });
+
+  const csvContent =
+    '\uFEFF' +
+    [
+      `"REKAPITULASI HASIL PERTANDINGAN - ${tournamentName.toUpperCase()}"`,
+      `"Tanggal Ekspor: ${new Date().toLocaleString('id-ID')}"`,
+      '',
+      headers.join(','),
+      ...rows.map((r) => r.join(',')),
+    ].join('\r\n');
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -66,12 +124,17 @@ export function exportMatchesToCSV(matches: Match[], tournamentName: string, fil
 }
 
 /**
- * Opens a beautifully formatted official print window for PDF export
+ * Opens a beautifully formatted official print window for PDF export with per-judge scores & total average
  */
 export function printRecapSheet(matches: Match[], settings: TournamentSettings, arenaFilter?: string) {
-  const filtered = arenaFilter && arenaFilter !== 'ALL'
-    ? matches.filter(m => m.arena_code === arenaFilter)
-    : matches;
+  const filtered =
+    arenaFilter && arenaFilter !== 'ALL' ? matches.filter((m) => m.arena_code === arenaFilter) : matches;
+
+  const maxJudgeCount = Math.max(
+    settings.judges_per_session === 5 ? 5 : 3,
+    ...filtered.map((m) => getMatchJudgeScoreBreakdown(m, settings).positions.length)
+  );
+  const judgeCols = Array.from({ length: maxJudgeCount }, (_, i) => `J${i + 1}`);
 
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
@@ -79,30 +142,58 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
     return;
   }
 
-  const tableRows = filtered.map((m, idx) => `
+  const tableRows = filtered
+    .map((m, idx) => {
+      const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+      const judgeCellsHtml = judgeCols
+        .map((pos) => {
+          const j = breakdown.perJudge.find((item) => item.position === pos);
+          if (!j || !j.hasScore) {
+            return `<td style="text-align: center; color: #999;">-</td>`;
+          }
+          const scoreText = breakdown.isSpeedKick
+            ? (j.speedKickPoints ?? 0).toFixed(1)
+            : (j.combinedScore ?? 0).toFixed(3);
+          return `<td style="text-align: center; font-family: monospace;">
+            <strong>${scoreText}</strong>
+            ${j.judgeName ? `<br/><span style="font-size: 9px; color: #666; font-family: sans-serif;">${escapeHtml(j.judgeName)}</span>` : ''}
+          </td>`;
+        })
+        .join('');
+
+      return `
     <tr>
       <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
       <td style="text-align: center; font-weight: bold;">#${m.match_number}</td>
-      <td style="text-align: center;">Lap. ${m.arena_code}</td>
+      <td style="text-align: center;">Lap. ${escapeHtml(m.arena_code)}</td>
       <td>
-        <strong>${m.athlete?.name || '-'}</strong>
-        ${m.athlete?.athlete2_name ? `<br/><span style="font-size: 10px; color: #555;">& ${m.athlete.athlete2_name}</span>` : ''}
-        <br/><span style="font-size: 10px; color: #666;">${m.athlete?.contingent || '-'} (${m.athlete?.province || '-'})</span>
+        <strong>${escapeHtml(m.athlete?.name || '-')}</strong>
+        ${m.athlete?.athlete2_name ? `<br/><span style="font-size: 10px; color: #555;">&amp; ${escapeHtml(m.athlete.athlete2_name)}</span>` : ''}
+        <br/><span style="font-size: 10px; color: #666;">${escapeHtml(m.athlete?.contingent || '-')} (${escapeHtml(m.athlete?.province || '-')})</span>
       </td>
       <td>
-        <span style="font-weight: 600;">${m.category_name}</span><br/>
-        <span style="font-size: 10px; color: #444;">${[m.category_type === 'speed_kick' ? null : m.level?.toUpperCase(), m.participation_type.toUpperCase(), m.round.toUpperCase()].filter(Boolean).join(' • ')}</span>
+        <span style="font-weight: 600;">${escapeHtml(m.category_name)}</span><br/>
+        <span style="font-size: 10px; color: #444;">${escapeHtml([m.category_type === 'speed_kick' ? null : m.level?.toUpperCase(), m.participation_type.toUpperCase(), m.round.toUpperCase()].filter(Boolean).join(' • '))}</span>
       </td>
-      <td style="text-align: center;">${m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}</td>
-      <td style="text-align: center;">${m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}</td>
-      <td style="text-align: center; font-size: 13px; font-weight: bold; color: #b91c1c;">
-        ${m.final_score !== null && m.final_score !== undefined ? m.final_score.toFixed(3) : '-'}
+      ${judgeCellsHtml}
+      <td style="text-align: center;">${breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}</td>
+      <td style="text-align: center;">${breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}</td>
+      <td style="text-align: center; font-size: 12px; font-weight: bold; color: #b91c1c;">
+        ${
+          breakdown.overallAverage !== null
+            ? breakdown.isSpeedKick
+              ? `${breakdown.overallAverage.toFixed(2)} pts`
+              : breakdown.overallAverage.toFixed(3)
+            : '-'
+        }
       </td>
       <td style="text-align: center;">
         <span style="font-size: 10px; font-weight: bold; text-transform: uppercase;">${m.status}</span>
       </td>
     </tr>
-  `).join('');
+  `;
+    })
+    .join('');
 
   const html = `
     <!DOCTYPE html>
@@ -110,15 +201,15 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
       <head>
         <title>Rekap Hasil Pertandingan - ${settings.name}</title>
         <style>
-          @page { size: A4 portrait; margin: 15mm; }
+          @page { size: A4 landscape; margin: 12mm; }
           body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; font-size: 11px; color: #111; margin: 0; padding: 0; }
           .header { border-bottom: 2px solid #b91c1c; padding-bottom: 8px; margin-bottom: 12px; }
           .header h1 { font-size: 16px; margin: 0; text-transform: uppercase; color: #b91c1c; }
           .header h2 { font-size: 12px; margin: 2px 0 0 0; color: #333; }
           .meta { font-size: 10px; color: #666; margin-top: 4px; display: flex; justify-content: space-between; }
           table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-          th { background-color: #f3f4f6; color: #111; border: 1px solid #d1d5db; padding: 6px 8px; font-size: 10px; text-transform: uppercase; }
-          td { border: 1px solid #e5e7eb; padding: 6px 8px; }
+          th { background-color: #f3f4f6; color: #111; border: 1px solid #d1d5db; padding: 6px 6px; font-size: 10px; text-transform: uppercase; }
+          td { border: 1px solid #e5e7eb; padding: 5px 6px; }
           .footer { margin-top: 30px; display: flex; justify-content: space-between; page-break-inside: avoid; }
           .signature-box { width: 200px; text-align: center; }
           .signature-line { margin-top: 55px; border-bottom: 1px solid #000; }
@@ -146,15 +237,16 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
         <table>
           <thead>
             <tr>
-              <th style="width: 30px;">No</th>
-              <th style="width: 55px;">Partai</th>
-              <th style="width: 65px;">Arena</th>
+              <th style="width: 28px;">No</th>
+              <th style="width: 48px;">Partai</th>
+              <th style="width: 55px;">Arena</th>
               <th>Nama Atlet & Kontingen</th>
               <th>Kategori Pertandingan</th>
-              <th style="width: 55px;">Form 1</th>
-              <th style="width: 55px;">Form 2</th>
-              <th style="width: 65px;">Skor Akhir</th>
-              <th style="width: 65px;">Status</th>
+              ${judgeCols.map((pos) => `<th style="width: 58px;">${pos}</th>`).join('')}
+              <th style="width: 52px;">Form 1</th>
+              <th style="width: 52px;">Form 2</th>
+              <th style="width: 64px;">Rata-rata</th>
+              <th style="width: 60px;">Status</th>
             </tr>
           </thead>
           <tbody>

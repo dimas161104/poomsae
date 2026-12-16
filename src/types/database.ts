@@ -207,6 +207,18 @@ export interface ScheduleItem {
   status: 'dijadwalkan' | 'berlangsung' | 'selesai';
 }
 
+export interface BracketDrawing {
+  id: string; // Firestore-safe doc ID, e.g. "prestasi-putri-cadet"
+  class_key: string; // e.g. "Putri|cadet"
+  class_name: string; // e.g. "Putri • Cadet"
+  gender: 'Putra' | 'Putri' | 'Campuran';
+  age_group: string;
+  ordered_athlete_ids: string[]; // Urutan Tampil: index 0 = #1, index 1 = #2, ...
+  drawn_at: string; // ISO timestamp
+  drawn_by: string | null;
+  draw_count: number;
+}
+
 export interface AuditLog {
   id: string;
   user_name: string;
@@ -215,3 +227,4 @@ export interface AuditLog {
   details: string;
   timestamp: string;
 }
+

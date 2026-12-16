@@ -378,6 +378,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["arena_code", "updated_at", "createdAt", "updatedAt"]
+    },
+    "BracketDrawing": {
+      "title": "BracketDrawing",
+      "description": "Persisted official random drawing result (Urutan Tampil) per Prestasi Gender & Age Group class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_key": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "class_name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "gender": { "type": "string", "enum": ["Putra", "Putri", "Campuran"] },
+        "age_group": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ordered_athlete_ids": { "type": "array", "items": { "type": "string" } },
+        "drawn_at": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "drawn_by": { "type": "string", "maxLength": 120 },
+        "draw_count": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "class_key",
+        "class_name",
+        "gender",
+        "age_group",
+        "ordered_athlete_ids",
+        "drawn_at",
+        "draw_count",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -428,6 +458,10 @@
     "/arena_rosters/{arenaCode}": {
       "schema": { "$ref": "#/entities/ArenaRoster" },
       "description": "Public non-PII referee names per arena (J1-J5) displayed on Media Projector screens."
+    },
+    "/bracket_drawings/{drawId}": {
+      "schema": { "$ref": "#/entities/BracketDrawing" },
+      "description": "Persisted official Prestasi bracket drawing results (Urutan Tampil) grouped by Gender & Age Group."
     },
     "/tes/{docId}": {
       "schema": { "$ref": "#/entities/ConnectionTest" },

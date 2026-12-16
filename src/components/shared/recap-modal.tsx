@@ -8,8 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Match, TournamentSettings } from '@/types/database';
 import { getActiveArenaCodes } from '@/lib/utils';
+import { getMatchJudgeScoreBreakdown } from '@/lib/bracket-logic';
 import { exportMatchesToCSV, printRecapSheet } from '@/lib/export-utils';
-import { FileSpreadsheet, Printer, Search, Trophy, Filter, X } from 'lucide-react';
+import { FileSpreadsheet, Printer, Search, Trophy, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 
 interface RecapModalProps {
@@ -40,10 +41,15 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
 
   // Sort completed matches by final score descending
   const sortedMatches = [...filteredMatches].sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
+  const maxJudgeCount = Math.max(
+    settings.judges_per_session === 5 ? 5 : 3,
+    ...sortedMatches.map((m) => getMatchJudgeScoreBreakdown(m, settings).positions.length)
+  );
+  const judgeCols = Array.from({ length: maxJudgeCount }, (_, i) => `J${i + 1}`);
 
   return (
     <Dialog open={isOpen} onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col p-6 rounded-3xl">
+      <DialogContent className="max-w-5xl max-h-[90vh] flex flex-col p-6 rounded-3xl">
         <DialogHeader className="pb-3 border-b border-gray-100">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -55,7 +61,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
                   Rekapitulasi Hasil Kejuaraan & Ekspor
                 </DialogTitle>
                 <DialogDescription className="text-xs text-gray-500">
-                  {settings.name} • Ekspor resmi format CSV & cetak berkas PDF bertanda tangan
+                  {settings.name} • Rincian skor tiap juri & rata-rata total • Ekspor CSV & cetak PDF
                 </DialogDescription>
               </div>
             </div>
@@ -63,7 +69,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
               <Button 
                 variant="outline" 
                 size="sm" 
-                onClick={() => exportMatchesToCSV(sortedMatches, settings.name)}
+                onClick={() => exportMatchesToCSV(sortedMatches, settings.name, undefined, settings)}
                 className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Unduh CSV
@@ -140,7 +146,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
         </div>
 
         {/* Table Content */}
-        <div className="flex-1 overflow-y-auto py-2">
+        <div className="flex-1 overflow-auto py-2">
           {sortedMatches.length === 0 ? (
             <div className="text-center py-12 text-gray-400 text-xs">
               Tidak ada data pertandingan yang cocok dengan filter yang dipilih.
@@ -153,61 +159,97 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
                   <th className="py-2.5 px-3">Partai</th>
                   <th className="py-2.5 px-3">Atlet / Tim</th>
                   <th className="py-2.5 px-3">Kategori & Babak</th>
+                  {judgeCols.map((pos) => (
+                    <th key={pos} className="py-2.5 px-2 text-center">{pos}</th>
+                  ))}
                   <th className="py-2.5 px-3 text-center">Form 1</th>
                   <th className="py-2.5 px-3 text-center">Form 2</th>
-                  <th className="py-2.5 px-3 text-center">Skor Akhir</th>
+                  <th className="py-2.5 px-3 text-center">Rata-rata</th>
                   <th className="py-2.5 px-3 text-center">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {sortedMatches.map((m, idx) => (
-                  <tr key={m.id} className="hover:bg-gray-50/80 transition-colors">
-                    <td className="py-3 px-3 font-black text-gray-900">
-                      {idx === 0 && <span className="inline-block px-1.5 py-0.5 rounded bg-amber-400 text-amber-950 text-[10px] mr-1">🥇 1</span>}
-                      {idx === 1 && <span className="inline-block px-1.5 py-0.5 rounded bg-slate-300 text-slate-800 text-[10px] mr-1">🥈 2</span>}
-                      {idx === 2 && <span className="inline-block px-1.5 py-0.5 rounded bg-amber-700 text-white text-[10px] mr-1">🥉 3</span>}
-                      {idx > 2 && idx + 1}
-                    </td>
-                    <td className="py-3 px-3">
-                      <span className="font-bold bg-gray-100 px-2 py-0.5 rounded text-[11px]">
-                        #{m.match_number}
-                      </span>
-                      <span className="text-[10px] text-gray-500 block mt-0.5">Lap {m.arena_code}</span>
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="font-bold text-gray-900">{m.athlete?.name}</div>
-                      {m.athlete?.athlete2_name && (
-                        <div className="text-[11px] font-semibold text-rose-600">
-                          & {m.athlete.athlete2_name} <span className="text-[9px] bg-rose-50 text-rose-700 px-1 rounded">(Pair)</span>
+                {sortedMatches.map((m, idx) => {
+                  const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+                  return (
+                    <tr key={m.id} className="hover:bg-gray-50/80 transition-colors">
+                      <td className="py-3 px-3 font-black text-gray-900">
+                        {idx === 0 && <span className="inline-block px-1.5 py-0.5 rounded bg-amber-400 text-amber-950 text-[10px] mr-1">🥇 1</span>}
+                        {idx === 1 && <span className="inline-block px-1.5 py-0.5 rounded bg-slate-300 text-slate-800 text-[10px] mr-1">🥈 2</span>}
+                        {idx === 2 && <span className="inline-block px-1.5 py-0.5 rounded bg-amber-700 text-white text-[10px] mr-1">🥉 3</span>}
+                        {idx > 2 && idx + 1}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className="font-bold bg-gray-100 px-2 py-0.5 rounded text-[11px]">
+                          #{m.match_number}
+                        </span>
+                        <span className="text-[10px] text-gray-500 block mt-0.5">Lap {m.arena_code}</span>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-gray-900">{m.athlete?.name}</div>
+                        {m.athlete?.athlete2_name && (
+                          <div className="text-[11px] font-semibold text-rose-600">
+                            & {m.athlete.athlete2_name} <span className="text-[9px] bg-rose-50 text-rose-700 px-1 rounded">(Pair)</span>
+                          </div>
+                        )}
+                        <div className="text-[10px] text-gray-500">{m.athlete?.contingent} ({m.athlete?.province})</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-semibold text-gray-800">{m.category_name}</div>
+                        <div className="flex gap-1 mt-0.5">
+                          {m.category_type !== 'speed_kick' && m.level && (
+                            <Badge variant="outline" className="text-[9px] uppercase px-1 py-0">{m.level}</Badge>
+                          )}
+                          <Badge variant="secondary" className="text-[9px] uppercase px-1 py-0">{m.round}</Badge>
                         </div>
-                      )}
-                      <div className="text-[10px] text-gray-500">{m.athlete?.contingent} ({m.athlete?.province})</div>
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="font-semibold text-gray-800">{m.category_name}</div>
-                      <div className="flex gap-1 mt-0.5">
-                        <Badge variant="outline" className="text-[9px] uppercase px-1 py-0">{m.level}</Badge>
-                        <Badge variant="secondary" className="text-[9px] uppercase px-1 py-0">{m.round}</Badge>
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-center font-mono">
-                      {m.form1_final_score !== null && m.form1_final_score !== undefined ? m.form1_final_score.toFixed(3) : '-'}
-                    </td>
-                    <td className="py-3 px-3 text-center font-mono">
-                      {m.form2_final_score !== null && m.form2_final_score !== undefined ? m.form2_final_score.toFixed(3) : '-'}
-                    </td>
-                    <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
-                      {m.final_score !== null && m.final_score !== undefined 
-                        ? m.final_score.toFixed(3) 
-                        : (m.speed_kick_total_points ? `${m.speed_kick_total_points} Pts` : '-')}
-                    </td>
-                    <td className="py-3 px-3 text-center">
-                      <Badge variant={m.status === 'selesai' ? 'success' : m.status === 'aktif' ? 'default' : 'secondary'} className="text-[10px] uppercase">
-                        {m.status}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      {judgeCols.map((pos) => {
+                        const j = breakdown.perJudge.find((item) => item.position === pos);
+                        if (!j || !j.hasScore) {
+                          return (
+                            <td key={pos} className="py-3 px-2 text-center font-mono text-gray-300">-</td>
+                          );
+                        }
+                        return (
+                          <td
+                            key={pos}
+                            className="py-3 px-2 text-center font-mono"
+                            title={j.judgeName ? `${pos}: ${j.judgeName}` : pos}
+                          >
+                            <div className="font-bold text-gray-800">
+                              {breakdown.isSpeedKick
+                                ? `${(j.speedKickPoints ?? 0).toFixed(1)}`
+                                : (j.combinedScore ?? 0).toFixed(3)}
+                            </div>
+                            {j.judgeName && (
+                              <div className="text-[9px] text-gray-400 truncate max-w-[68px] mx-auto font-sans">
+                                {j.judgeName}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
+                      <td className="py-3 px-3 text-center font-mono">
+                        {breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono">
+                        {breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}
+                      </td>
+                      <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
+                        {breakdown.overallAverage !== null
+                          ? breakdown.isSpeedKick
+                            ? `${breakdown.overallAverage.toFixed(2)} pts`
+                            : breakdown.overallAverage.toFixed(3)
+                          : '-'}
+                      </td>
+                      <td className="py-3 px-3 text-center">
+                        <Badge variant={m.status === 'selesai' ? 'success' : m.status === 'aktif' ? 'default' : 'secondary'} className="text-[10px] uppercase">
+                          {m.status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

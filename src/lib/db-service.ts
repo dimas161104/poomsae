@@ -47,6 +47,7 @@ import {
   Match,
   ScoreDetail,
   SpeedKickScoreDetail,
+  BracketDrawing,
 } from '@/types/database';
 import { calculateMatchFinalScore } from './bracket-logic';
 
@@ -617,6 +618,7 @@ class DataService {
   private athletes: Athlete[] = DEFAULT_ATHLETES;
   private matches: Match[] = DEFAULT_MATCHES;
   private arenaRosters: Record<string, Record<string, string>> = {};
+  private bracketDrawings: Record<string, BracketDrawing> = {};
   private matchWriteChain: Promise<void> = Promise.resolve();
   private channel: BroadcastChannel | null = null;
   private subscribers: Set<() => void> = new Set();
@@ -662,6 +664,7 @@ class DataService {
             if (event.data.judges) this.judges = event.data.judges;
             if (event.data.users) this.users = event.data.users;
             if (event.data.arenaRosters) this.arenaRosters = event.data.arenaRosters;
+            if (event.data.bracketDrawings) this.bracketDrawings = event.data.bracketDrawings;
             this.notify();
           }
         };
@@ -683,6 +686,9 @@ class DataService {
 
         const localRosters = localStorage.getItem('poomsae_arena_rosters');
         if (localRosters) this.arenaRosters = JSON.parse(localRosters);
+
+        const localDrawings = localStorage.getItem('poomsae_bracket_drawings');
+        if (localDrawings) this.bracketDrawings = JSON.parse(localDrawings);
 
         // Cross-tab fallback listener in case BroadcastChannel is isolated in iframe/browser
         window.addEventListener('storage', (event) => {
@@ -706,6 +712,9 @@ class DataService {
               this.notify();
             } else if (event.key === 'poomsae_arena_rosters') {
               this.arenaRosters = JSON.parse(event.newValue);
+              this.notify();
+            } else if (event.key === 'poomsae_bracket_drawings') {
+              this.bracketDrawings = JSON.parse(event.newValue);
               this.notify();
             }
           } catch {
@@ -785,7 +794,7 @@ class DataService {
     const athletesQuery = query(
       collection(db, 'athletes'),
       where('verification_status', 'in', ['menunggu', 'terverifikasi', 'ditolak']),
-      limit(200)
+      limit(1000)
     );
     this.authAthletesUnsub = onSnapshot(
       athletesQuery,
@@ -809,7 +818,10 @@ class DataService {
         try {
           handleFirestoreError(error, OperationType.LIST, 'athletes');
         } catch {
-          // Keep cached athletes
+          // Fallback to public verified athletes stream if staff session lacks list permission
+          if (!this.publicAthletesUnsub) {
+            this.initPublicAthletesListener(true);
+          }
         }
       }
     );
@@ -909,24 +921,67 @@ class DataService {
     );
     this.unsubscribers.push(unsubRosters);
 
+    // 3b. Public non-PII Prestasi bracket drawing results (/bracket_drawings)
+    const drawingsQuery = query(
+      collection(db, 'bracket_drawings'),
+      where('gender', 'in', ['Putra', 'Putri', 'Campuran']),
+      limit(100)
+    );
+    const unsubDrawings = onSnapshot(
+      drawingsQuery,
+      (snapshot) => {
+        const nextDrawings: Record<string, BracketDrawing> = {};
+        snapshot.forEach((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          const ids = Array.isArray(raw.ordered_athlete_ids)
+            ? raw.ordered_athlete_ids.filter((x): x is string => typeof x === 'string' && x.length > 0)
+            : [];
+          if (ids.length === 0) return;
+          const gender =
+            raw.gender === 'Putri' ? 'Putri' : raw.gender === 'Campuran' ? 'Campuran' : 'Putra';
+          nextDrawings[d.id] = {
+            id: String(raw.id || d.id),
+            class_key: String(raw.class_key || ''),
+            class_name: String(raw.class_name || ''),
+            gender,
+            age_group: String(raw.age_group || 'Senior'),
+            ordered_athlete_ids: ids,
+            drawn_at: String(raw.drawn_at || ''),
+            drawn_by: typeof raw.drawn_by === 'string' ? raw.drawn_by : null,
+            draw_count: typeof raw.draw_count === 'number' ? raw.draw_count : 1,
+          };
+        });
+        this.bracketDrawings = nextDrawings;
+        this.saveLocalSliceAndNotify('bracketDrawings');
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'bracket_drawings');
+        } catch {
+          // Non-fatal fallback to local state
+        }
+      }
+    );
+    this.unsubscribers.push(unsubDrawings);
+
     // 4. Live verified athletes stream (when no authenticated staff listener is active)
     if (!this.canWriteToFirestore()) {
       this.initPublicAthletesListener();
     }
   }
 
-  private initPublicAthletesListener() {
+  private initPublicAthletesListener(allowFallbackWhenAuth = false) {
     if (typeof window === 'undefined' || !isFirebaseConfigured || this.publicAthletesUnsub) return;
 
     const verifiedAthletesQuery = query(
       collection(db, 'athletes'),
       where('verification_status', '==', 'terverifikasi'),
-      limit(200)
+      limit(1000)
     );
     this.publicAthletesUnsub = onSnapshot(
       verifiedAthletesQuery,
       (snapshot) => {
-        if (this.canWriteToFirestore()) return;
+        if (this.canWriteToFirestore() && !allowFallbackWhenAuth) return;
         if (!snapshot.empty) {
           this.hasReceivedCloudAthletes = true;
           const list: Athlete[] = [];
@@ -1687,6 +1742,148 @@ class DataService {
     }
   }
 
+  public getBracketDrawings(): Record<string, BracketDrawing> {
+    return { ...this.bracketDrawings };
+  }
+
+  public async saveBracketDrawing(drawing: BracketDrawing): Promise<void> {
+    const safeId = sanitizeId(drawing.id, 'draw');
+    const cleanIds = drawing.ordered_athlete_ids
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .slice(0, 200);
+    if (cleanIds.length === 0) return;
+
+    const cleanDrawing: BracketDrawing = {
+      id: safeId,
+      class_key: (drawing.class_key || safeId).slice(0, 128),
+      class_name: (drawing.class_name || safeId).slice(0, 160),
+      gender:
+        drawing.gender === 'Putri'
+          ? 'Putri'
+          : drawing.gender === 'Campuran'
+            ? 'Campuran'
+            : 'Putra',
+      age_group: (drawing.age_group || 'Senior').slice(0, 64),
+      ordered_athlete_ids: cleanIds,
+      drawn_at: (drawing.drawn_at || new Date().toISOString()).slice(0, 64),
+      drawn_by: clampString(drawing.drawn_by, 120),
+      draw_count: Math.max(1, Math.min(1000, Math.round(Number(drawing.draw_count) || 1))),
+    };
+
+    this.bracketDrawings = {
+      ...this.bracketDrawings,
+      [safeId]: cleanDrawing,
+    };
+    this.broadcastSlice('bracketDrawings');
+
+    if (!this.isFirebaseAdmin) return;
+
+    const ref = doc(db, 'bracket_drawings', safeId);
+    try {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          class_key: cleanDrawing.class_key,
+          class_name: cleanDrawing.class_name,
+          gender: cleanDrawing.gender,
+          age_group: cleanDrawing.age_group,
+          ordered_athlete_ids: cleanDrawing.ordered_athlete_ids,
+          drawn_at: cleanDrawing.drawn_at,
+          drawn_by: cleanDrawing.drawn_by,
+          draw_count: cleanDrawing.draw_count,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id: cleanDrawing.id,
+          class_key: cleanDrawing.class_key,
+          class_name: cleanDrawing.class_name,
+          gender: cleanDrawing.gender,
+          age_group: cleanDrawing.age_group,
+          ordered_athlete_ids: cleanDrawing.ordered_athlete_ids,
+          drawn_at: cleanDrawing.drawn_at,
+          drawn_by: cleanDrawing.drawn_by,
+          draw_count: cleanDrawing.draw_count,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.WRITE, `bracket_drawings/${safeId}`);
+      } catch {
+        // Non-fatal local fallback
+      }
+    }
+  }
+
+  public async saveMultipleBracketDrawings(drawings: BracketDrawing[]): Promise<void> {
+    for (const drawing of drawings) {
+      await this.saveBracketDrawing(drawing);
+    }
+  }
+
+  public async resetBracketDrawing(drawId: string): Promise<void> {
+    const safeId = sanitizeId(drawId, 'draw');
+    if (this.bracketDrawings[safeId] || this.bracketDrawings[drawId]) {
+      const next = { ...this.bracketDrawings };
+      delete next[safeId];
+      delete next[drawId];
+      this.bracketDrawings = next;
+      this.broadcastSlice('bracketDrawings');
+    }
+
+    if (!this.isFirebaseAdmin) return;
+
+    try {
+      await deleteDoc(doc(db, 'bracket_drawings', safeId));
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, `bracket_drawings/${safeId}`);
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+
+  public async resetMultipleBracketDrawings(drawIds: string[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(drawIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return;
+
+    const next = { ...this.bracketDrawings };
+    let changed = false;
+    uniqueIds.forEach((rawId) => {
+      const safeId = sanitizeId(rawId, 'draw');
+      if (next[safeId]) {
+        delete next[safeId];
+        changed = true;
+      }
+      if (next[rawId]) {
+        delete next[rawId];
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.bracketDrawings = next;
+      this.broadcastSlice('bracketDrawings');
+    }
+
+    if (!this.isFirebaseAdmin) return;
+
+    for (const rawId of uniqueIds) {
+      const safeId = sanitizeId(rawId, 'draw');
+      try {
+        await deleteDoc(doc(db, 'bracket_drawings', safeId));
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, `bracket_drawings/${safeId}`);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+  }
+
   private mergeIncomingMatchesSafely(currentList: Match[], incomingList: Match[]): Match[] {
     if (!Array.isArray(incomingList)) return currentList;
     const currentById = new Map(currentList.map((m) => [m.id, m]));
@@ -1704,7 +1901,7 @@ class DataService {
   }
 
   private saveLocalSliceAndNotify(
-    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters'
+    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters' | 'bracketDrawings'
   ) {
     if (typeof window !== 'undefined') {
       try {
@@ -1715,6 +1912,7 @@ class DataService {
           judges: 'poomsae_judges',
           users: 'poomsae_users',
           arenaRosters: 'poomsae_arena_rosters',
+          bracketDrawings: 'poomsae_bracket_drawings',
         };
         const valueMap: Record<typeof slice, unknown> = {
           settings: this.settings,
@@ -1723,6 +1921,7 @@ class DataService {
           judges: this.judges,
           users: this.users,
           arenaRosters: this.arenaRosters,
+          bracketDrawings: this.bracketDrawings,
         };
         localStorage.setItem(keyMap[slice], JSON.stringify(valueMap[slice]));
       } catch (err) {
@@ -1733,7 +1932,7 @@ class DataService {
   }
 
   private broadcastSlice(
-    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters',
+    slice: 'settings' | 'matches' | 'athletes' | 'judges' | 'users' | 'arenaRosters' | 'bracketDrawings',
     forceReplaceMatches = false
   ) {
     if (typeof window !== 'undefined') {
@@ -1745,6 +1944,7 @@ class DataService {
           judges: 'poomsae_judges',
           users: 'poomsae_users',
           arenaRosters: 'poomsae_arena_rosters',
+          bracketDrawings: 'poomsae_bracket_drawings',
         };
         const valueMap: Record<typeof slice, unknown> = {
           settings: this.settings,
@@ -1753,6 +1953,7 @@ class DataService {
           judges: this.judges,
           users: this.users,
           arenaRosters: this.arenaRosters,
+          bracketDrawings: this.bracketDrawings,
         };
         localStorage.setItem(keyMap[slice], JSON.stringify(valueMap[slice]));
         if (this.channel) {
@@ -1778,6 +1979,7 @@ class DataService {
         localStorage.setItem('poomsae_judges', JSON.stringify(this.judges));
         localStorage.setItem('poomsae_users', JSON.stringify(this.users));
         localStorage.setItem('poomsae_arena_rosters', JSON.stringify(this.arenaRosters));
+        localStorage.setItem('poomsae_bracket_drawings', JSON.stringify(this.bracketDrawings));
 
         if (this.channel) {
           this.channel.postMessage({
@@ -1788,6 +1990,7 @@ class DataService {
             judges: this.judges,
             users: this.users,
             arenaRosters: this.arenaRosters,
+            bracketDrawings: this.bracketDrawings,
           });
         }
       } catch (err) {
