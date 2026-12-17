@@ -278,11 +278,14 @@ export default function MediaProjectorPage() {
     `LAPANGAN ${selectedArena}`
   ).toUpperCase();
   const roundLabel = formatRoundLabel(currentMatch?.round);
+  const activePoomsaeName = !isSpeedKick
+    ? (activeForm === 2 ? currentMatch?.poomsae_2 : currentMatch?.poomsae_1)?.trim() || ''
+    : '';
   const actLabel = isSpeedKick
     ? 'Speed Kick'
-    : isTwoForms
-      ? `Gerakan ${activeForm}`
-      : 'Gerakan 1';
+    : activePoomsaeName
+      ? `Gerakan ${activeForm} • ${activePoomsaeName}`
+      : `Gerakan ${activeForm}`;
   const topBannerText = currentMatch
     ? `${categoryTitle} | ${roundLabel} | ${actLabel}`
     : `LAPANGAN ${selectedArena} | MENUNGGU PARTAI`;
@@ -599,6 +602,11 @@ export default function MediaProjectorPage() {
                             </span>
                           )}
                         </div>
+                        {currentMatch.poomsae_1 && (
+                          <div className="text-[clamp(0.65rem,0.95vw,0.95rem)] font-bold text-[#F4EE26]/90 truncate mt-0.5">
+                            {currentMatch.poomsae_1}
+                          </div>
+                        )}
                         <div
                           className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
                             mediaSummary.form1Score !== null ? 'text-[#F4EE26]' : 'text-neutral-600'
@@ -633,6 +641,11 @@ export default function MediaProjectorPage() {
                             </span>
                           )}
                         </div>
+                        {currentMatch.poomsae_2 && (
+                          <div className="text-[clamp(0.65rem,0.95vw,0.95rem)] font-bold text-[#60A5FA]/90 truncate mt-0.5">
+                            {currentMatch.poomsae_2}
+                          </div>
+                        )}
                         <div
                           className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
                             mediaSummary.form2Score !== null ? 'text-[#60A5FA]' : 'text-neutral-600'

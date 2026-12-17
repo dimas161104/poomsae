@@ -341,7 +341,12 @@ export default function MonitorPage() {
                       <div>
                         <Badge variant="default" className="bg-[#C8102E] text-[10px] uppercase font-bold mb-1">
                           LAPANGAN {selectedArena} • PARTAI #{currentMatch.match_number}
-                          {!isSpeedKick && isTwoForms ? ` • VIDEO ${activeForm}` : ''}
+                          {!isSpeedKick &&
+                            ` • GERAKAN ${activeForm}${
+                              (activeForm === 2 ? currentMatch.poomsae_2 : currentMatch.poomsae_1)
+                                ? ` (${activeForm === 2 ? currentMatch.poomsae_2 : currentMatch.poomsae_1})`
+                                : ''
+                            }`}
                         </Badge>
                         <h2 className="text-xl md:text-2xl font-black">{currentMatch.athlete?.name}</h2>
                         {currentMatch.athlete?.athlete2_name && (
