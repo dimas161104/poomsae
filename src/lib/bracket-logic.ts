@@ -266,7 +266,7 @@ export function computeMediaMovementSummary(
       form2SubmittedCount: 0,
       activeSubmittedCount: 0,
       isMainScoreReady: false,
-      mainScoreDisplay: '0.000',
+      mainScoreDisplay: '0.00',
       mainScoreCaption: 'MENUNGGU PARTAI',
     };
   }
@@ -284,7 +284,7 @@ export function computeMediaMovementSummary(
         form2SubmittedCount: 0,
         activeSubmittedCount: submittedCount,
         isMainScoreReady: false,
-        mainScoreDisplay: '--.--',
+        mainScoreDisplay: '0.00',
         mainScoreCaption: `MENUNGGU PENILAIAN JURI (${submittedCount}/${totalJudges})`,
       };
     }
@@ -332,7 +332,7 @@ export function computeMediaMovementSummary(
       form2SubmittedCount,
       activeSubmittedCount,
       isMainScoreReady: false,
-      mainScoreDisplay: '-.---',
+      mainScoreDisplay: '0.00',
       mainScoreCaption: isTwoForms
         ? `MENUNGGU PENILAIAN GERAKAN ${activeForm} (${activeSubmittedCount}/${totalJudges} JURI)`
         : `MENUNGGU PENILAIAN JURI (${activeSubmittedCount}/${totalJudges})`,

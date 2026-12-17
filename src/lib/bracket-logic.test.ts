@@ -317,6 +317,19 @@ test('computeMediaMovementSummary keeps Gerakan 1 score visible during Gerakan 2
     updated_at: '2026-01-01T00:00:00.000Z',
   };
 
+  // Stage 0: No active match & pending matches display '0.00'
+  const emptySummary = computeMediaMovementSummary(null, BASE_SETTINGS, ['J1', 'J2', 'J3'], 1, false, false);
+  assert.equal(emptySummary.mainScoreDisplay, '0.00');
+  const pendingSkSummary = computeMediaMovementSummary(
+    { ...baseMatch, category_type: 'speed_kick', scores: { form1_scores: {}, form2_scores: {}, speed_kick_scores: {} } },
+    BASE_SETTINGS,
+    ['J1', 'J2', 'J3'],
+    1,
+    false,
+    true
+  );
+  assert.equal(pendingSkSummary.mainScoreDisplay, '0.00');
+
   // Stage 1: Gerakan 1 complete -> shows 8.000
   const stage1 = computeMediaMovementSummary(baseMatch, BASE_SETTINGS, ['J1', 'J2', 'J3'], 1, true, false);
   assert.equal(stage1.form1Score, 8.0);
@@ -341,6 +354,7 @@ test('computeMediaMovementSummary keeps Gerakan 1 score visible during Gerakan 2
   assert.equal(stage2.form2Score, null);
   assert.equal(stage2.finalScore, null);
   assert.equal(stage2.form2SubmittedCount, 1);
+  assert.equal(stage2.mainScoreDisplay, '0.00');
   assert.equal(stage2.isMainScoreReady, false);
 
   // Stage 3: All 3 judges submit Gerakan 2 -> Gerakan 1 = 8.000, Gerakan 2 = 8.600, Final = 8.300

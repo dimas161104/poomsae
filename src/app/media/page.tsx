@@ -189,7 +189,6 @@ export default function MediaProjectorPage() {
   );
   const allActiveJudgesSubmitted = mediaSummary.isMainScoreReady;
   const mainScoreDisplay = mediaSummary.mainScoreDisplay;
-  const mainScoreCaption = mediaSummary.mainScoreCaption;
 
   // Detect live per-judge score arrivals and trigger brief visual feedback on the updated row & total score
   const liveScoreKey = currentMatch
@@ -578,17 +577,6 @@ export default function MediaProjectorPage() {
                   >
                     {mainScoreDisplay}
                   </div>
-                  {mainScoreCaption && (
-                    <div
-                      className={`px-5 py-1 rounded-full text-[clamp(0.7rem,1.15vw,1.1rem)] font-bold tracking-wider uppercase tabular-nums ${
-                        allActiveJudgesSubmitted
-                          ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/60'
-                          : 'bg-amber-950/70 text-amber-300 border border-amber-700/60'
-                      }`}
-                    >
-                      {mainScoreCaption}
-                    </div>
-                  )}
 
                   {/* Per-Movement Score Strip — always displays Gerakan 1, Gerakan 2, and Nilai Akhir for 2-movement matches */}
                   {currentMatch && !isSpeedKick && isTwoForms && (
