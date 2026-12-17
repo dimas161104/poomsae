@@ -67,9 +67,10 @@ function PresentationSlider({
 }) {
   const blockNativeJumpRef = useRef(false);
 
+  const precision = step < 0.1 ? 100 : 10;
   const clampAndRound = (raw: number) => {
     const clamped = Math.max(min, Math.min(max, raw));
-    return Math.round(clamped * 10) / 10;
+    return Math.round(clamped * precision) / precision;
   };
 
   const nudge = (delta: number) => {
@@ -112,15 +113,15 @@ function PresentationSlider({
   return (
     <div>
       <div className="flex justify-between items-center text-[10px] leading-none mb-0.5">
-        <span className="font-bold text-slate-700">{label}</span>
-        <span className="font-mono tabular-nums font-black text-[#C8102E]">{value.toFixed(2)}</span>
+        <span className="font-bold text-slate-700 truncate mr-1">{label}</span>
+        <span className="font-mono tabular-nums font-black text-[#C8102E] shrink-0">{value.toFixed(2)}</span>
       </div>
       <div className="flex items-center gap-1">
         <button
           type="button"
           disabled={disabled || value <= min}
           onClick={() => nudge(-step)}
-          aria-label={`Kurangi ${label} 0.1`}
+          aria-label={`Kurangi ${label} ${step}`}
           className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-95 text-slate-700 font-black text-xs leading-none flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
         >
           -
@@ -143,7 +144,7 @@ function PresentationSlider({
           type="button"
           disabled={disabled || value >= max}
           onClick={() => nudge(step)}
-          aria-label={`Tambah ${label} 0.1`}
+          aria-label={`Tambah ${label} ${step}`}
           className="w-5 h-5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-95 text-slate-700 font-black text-xs leading-none flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
         >
           +
@@ -152,6 +153,38 @@ function PresentationSlider({
     </div>
   );
 }
+
+interface FreestyleTechValues {
+  jumpSideKick: number;
+  multipleJumpKick: number;
+  spinKickGradient: number;
+  kyeorugiKicks: number;
+  acrobaticActions: number;
+  basicMovements: number;
+}
+
+interface FreestylePresValues {
+  creativity: number;
+  harmony: number;
+  expressionEnergy: number;
+  musicChoreography: number;
+}
+
+const DEFAULT_FS_TECH: FreestyleTechValues = {
+  jumpSideKick: 0.60,
+  multipleJumpKick: 0.60,
+  spinKickGradient: 0.60,
+  kyeorugiKicks: 0.60,
+  acrobaticActions: 0.60,
+  basicMovements: 0.60,
+};
+
+const DEFAULT_FS_PRES: FreestylePresValues = {
+  creativity: 0.60,
+  harmony: 0.60,
+  expressionEnergy: 0.60,
+  musicChoreography: 0.60,
+};
 
 export default function JudgeStationPage() {
   const router = useRouter();
@@ -200,6 +233,20 @@ export default function JudgeStationPage() {
   const [expression2, setExpression2] = useState<number>(2.00);
   const [gamjeomCount2, setGamjeomCount2] = useState<number>(0);
   const [history2, setHistory2] = useState<string[]>([]);
+
+  // Poomsae Variant Selection (Recognized standard vs Freestyle WT 6.0 + 4.0)
+  const [poomsaeVariantOverride, setPoomsaeVariantOverride] = useState<'recognized' | 'freestyle' | null>(null);
+  const matchIsFreestyle = isFreestyleMatch(activeMatch, activeAthlete);
+  const poomsaeVariant: 'recognized' | 'freestyle' =
+    poomsaeVariantOverride ?? (matchIsFreestyle ? 'freestyle' : 'recognized');
+
+  // Freestyle Scoring State (Form 1)
+  const [fsTech1, setFsTech1] = useState<FreestyleTechValues>(DEFAULT_FS_TECH);
+  const [fsPres1, setFsPres1] = useState<FreestylePresValues>(DEFAULT_FS_PRES);
+
+  // Freestyle Scoring State (Form 2)
+  const [fsTech2, setFsTech2] = useState<FreestyleTechValues>(DEFAULT_FS_TECH);
+  const [fsPres2, setFsPres2] = useState<FreestylePresValues>(DEFAULT_FS_PRES);
 
   // Speed Kick State
   const [punches, setPunches] = useState<number>(0);
@@ -335,14 +382,37 @@ export default function JudgeStationPage() {
           setActiveFormTab(operatorForm);
           setConfirmOpen(false);
           setSubmitNotice(null);
+          setPoomsaeVariantOverride(null);
 
           if (existingForm1) {
-            setAccuracy1(existingForm1.accuracy);
-            setMinorCount1(existingForm1.minor_deductions);
-            setMajorCount1(existingForm1.major_deductions);
-            setSpeedPower1(existingForm1.speed_power);
-            setRhythmTempo1(existingForm1.rhythm_tempo);
-            setExpression1(existingForm1.expression_energy);
+            if (existingForm1.is_freestyle) {
+              setPoomsaeVariantOverride('freestyle');
+              if (existingForm1.freestyle_technical) {
+                setFsTech1({
+                  jumpSideKick: existingForm1.freestyle_technical.jump_side_kick ?? 0.60,
+                  multipleJumpKick: existingForm1.freestyle_technical.multiple_jump_kick ?? 0.60,
+                  spinKickGradient: existingForm1.freestyle_technical.spin_kick_gradient ?? 0.60,
+                  kyeorugiKicks: existingForm1.freestyle_technical.kyeorugi_kicks ?? 0.60,
+                  acrobaticActions: existingForm1.freestyle_technical.acrobatic_actions ?? 0.60,
+                  basicMovements: existingForm1.freestyle_technical.basic_movements ?? 0.60,
+                });
+              }
+              if (existingForm1.freestyle_presentation) {
+                setFsPres1({
+                  creativity: existingForm1.freestyle_presentation.creativity ?? 0.60,
+                  harmony: existingForm1.freestyle_presentation.harmony ?? 0.60,
+                  expressionEnergy: existingForm1.freestyle_presentation.expression_energy ?? 0.60,
+                  musicChoreography: existingForm1.freestyle_presentation.music_choreography ?? 0.60,
+                });
+              }
+            } else {
+              setAccuracy1(existingForm1.accuracy);
+              setMinorCount1(existingForm1.minor_deductions);
+              setMajorCount1(existingForm1.major_deductions);
+              setSpeedPower1(existingForm1.speed_power);
+              setRhythmTempo1(existingForm1.rhythm_tempo);
+              setExpression1(existingForm1.expression_energy);
+            }
             setGamjeomCount1(existingForm1.gamjeom_count);
             setHistory1([]);
           } else {
@@ -354,15 +424,39 @@ export default function JudgeStationPage() {
             setExpression1(2.00);
             setGamjeomCount1(0);
             setHistory1([]);
+            setFsTech1(DEFAULT_FS_TECH);
+            setFsPres1(DEFAULT_FS_PRES);
           }
 
           if (existingForm2) {
-            setAccuracy2(existingForm2.accuracy);
-            setMinorCount2(existingForm2.minor_deductions);
-            setMajorCount2(existingForm2.major_deductions);
-            setSpeedPower2(existingForm2.speed_power);
-            setRhythmTempo2(existingForm2.rhythm_tempo);
-            setExpression2(existingForm2.expression_energy);
+            if (existingForm2.is_freestyle) {
+              setPoomsaeVariantOverride('freestyle');
+              if (existingForm2.freestyle_technical) {
+                setFsTech2({
+                  jumpSideKick: existingForm2.freestyle_technical.jump_side_kick ?? 0.60,
+                  multipleJumpKick: existingForm2.freestyle_technical.multiple_jump_kick ?? 0.60,
+                  spinKickGradient: existingForm2.freestyle_technical.spin_kick_gradient ?? 0.60,
+                  kyeorugiKicks: existingForm2.freestyle_technical.kyeorugi_kicks ?? 0.60,
+                  acrobaticActions: existingForm2.freestyle_technical.acrobatic_actions ?? 0.60,
+                  basicMovements: existingForm2.freestyle_technical.basic_movements ?? 0.60,
+                });
+              }
+              if (existingForm2.freestyle_presentation) {
+                setFsPres2({
+                  creativity: existingForm2.freestyle_presentation.creativity ?? 0.60,
+                  harmony: existingForm2.freestyle_presentation.harmony ?? 0.60,
+                  expressionEnergy: existingForm2.freestyle_presentation.expression_energy ?? 0.60,
+                  musicChoreography: existingForm2.freestyle_presentation.music_choreography ?? 0.60,
+                });
+              }
+            } else {
+              setAccuracy2(existingForm2.accuracy);
+              setMinorCount2(existingForm2.minor_deductions);
+              setMajorCount2(existingForm2.major_deductions);
+              setSpeedPower2(existingForm2.speed_power);
+              setRhythmTempo2(existingForm2.rhythm_tempo);
+              setExpression2(existingForm2.expression_energy);
+            }
             setGamjeomCount2(existingForm2.gamjeom_count);
             setHistory2([]);
             setHasEvaluatedForm2(true);
@@ -376,6 +470,8 @@ export default function JudgeStationPage() {
             setGamjeomCount2(0);
             setHistory2([]);
             setHasEvaluatedForm2(current.active_form === 2);
+            setFsTech2(DEFAULT_FS_TECH);
+            setFsPres2(DEFAULT_FS_PRES);
           }
 
           if (existingSpeedKick) {
@@ -399,6 +495,9 @@ export default function JudgeStationPage() {
               const savedDraft = localStorage.getItem(draftKey);
               if (savedDraft) {
                 const parsed = JSON.parse(savedDraft);
+                if (parsed.poomsaeVariantOverride) {
+                  setPoomsaeVariantOverride(parsed.poomsaeVariantOverride);
+                }
                 if (!existingForm1 && parsed.form1) {
                   setAccuracy1(parsed.form1.accuracy ?? 4.00);
                   setMinorCount1(parsed.form1.minorCount ?? 0);
@@ -407,6 +506,10 @@ export default function JudgeStationPage() {
                   setRhythmTempo1(parsed.form1.rhythmTempo ?? 2.00);
                   setExpression1(parsed.form1.expression ?? 2.00);
                   setGamjeomCount1(parsed.form1.gamjeomCount ?? 0);
+                }
+                if (!existingForm1 && parsed.fs1) {
+                  if (parsed.fs1.tech) setFsTech1(parsed.fs1.tech);
+                  if (parsed.fs1.pres) setFsPres1(parsed.fs1.pres);
                 }
                 if (!existingForm2 && parsed.form2) {
                   setAccuracy2(parsed.form2.accuracy ?? 4.00);
@@ -417,6 +520,10 @@ export default function JudgeStationPage() {
                   setExpression2(parsed.form2.expression ?? 2.00);
                   setGamjeomCount2(parsed.form2.gamjeomCount ?? 0);
                   setHasEvaluatedForm2(Boolean(parsed.hasEvaluatedForm2));
+                }
+                if (!existingForm2 && parsed.fs2) {
+                  if (parsed.fs2.tech) setFsTech2(parsed.fs2.tech);
+                  if (parsed.fs2.pres) setFsPres2(parsed.fs2.pres);
                 }
                 if (!existingSpeedKick && parsed.speedKick) {
                   setPunches(parsed.speedKick.punches ?? 0);
@@ -499,9 +606,127 @@ export default function JudgeStationPage() {
     0,
     Math.min(10.00, Math.round((accuracy2 + pres2 - gamjeom2Penalty + Number.EPSILON) * 1000) / 1000)
   );
-  
+
+  // Freestyle active getters & handlers
+  const fsTech = isForm1 ? fsTech1 : fsTech2;
+  const setFsTech = isForm1 ? setFsTech1 : setFsTech2;
+  const fsPres = isForm1 ? fsPres1 : fsPres2;
+  const setFsPres = isForm1 ? setFsPres1 : setFsPres2;
+
+  const handleUpdateFsTech = (key: keyof FreestyleTechValues, val: number) => {
+    if (isSubmitted) return;
+    setFsTech((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleUpdateFsPres = (key: keyof FreestylePresValues, val: number) => {
+    if (isSubmitted) return;
+    setFsPres((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleResetFsDefaults = () => {
+    if (isSubmitted) return;
+    setFsTech(DEFAULT_FS_TECH);
+    setFsPres(DEFAULT_FS_PRES);
+  };
+
+  // Freestyle Active Form calculations
+  const fsTechTotal = Math.min(
+    6.00,
+    Math.round(
+      (fsTech.jumpSideKick +
+        fsTech.multipleJumpKick +
+        fsTech.spinKickGradient +
+        fsTech.kyeorugiKicks +
+        fsTech.acrobaticActions +
+        fsTech.basicMovements +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+
+  const fsPresTotal = Math.min(
+    4.00,
+    Math.round(
+      (fsPres.creativity +
+        fsPres.harmony +
+        fsPres.expressionEnergy +
+        fsPres.musicChoreography +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+
+  const fsTotalScoreCurrentForm = Math.max(
+    0,
+    Math.min(
+      10.00,
+      Math.round((fsTechTotal + fsPresTotal - gamjeomDeduction + Number.EPSILON) * 1000) / 1000
+    )
+  );
+
+  // Freestyle Form 1 & Form 2 scores
+  const fsTech1Total = Math.min(
+    6.00,
+    Math.round(
+      (fsTech1.jumpSideKick +
+        fsTech1.multipleJumpKick +
+        fsTech1.spinKickGradient +
+        fsTech1.kyeorugiKicks +
+        fsTech1.acrobaticActions +
+        fsTech1.basicMovements +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+  const fsPres1Total = Math.min(
+    4.00,
+    Math.round(
+      (fsPres1.creativity +
+        fsPres1.harmony +
+        fsPres1.expressionEnergy +
+        fsPres1.musicChoreography +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+  const fsForm1Score = Math.max(
+    0,
+    Math.min(10.00, Math.round((fsTech1Total + fsPres1Total - gamjeom1Penalty + Number.EPSILON) * 1000) / 1000)
+  );
+
+  const fsTech2Total = Math.min(
+    6.00,
+    Math.round(
+      (fsTech2.jumpSideKick +
+        fsTech2.multipleJumpKick +
+        fsTech2.spinKickGradient +
+        fsTech2.kyeorugiKicks +
+        fsTech2.acrobaticActions +
+        fsTech2.basicMovements +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+  const fsPres2Total = Math.min(
+    4.00,
+    Math.round(
+      (fsPres2.creativity +
+        fsPres2.harmony +
+        fsPres2.expressionEnergy +
+        fsPres2.musicChoreography +
+        Number.EPSILON) * 100
+    ) / 100
+  );
+  const fsForm2Score = Math.max(
+    0,
+    Math.min(10.00, Math.round((fsTech2Total + fsPres2Total - gamjeom2Penalty + Number.EPSILON) * 1000) / 1000)
+  );
+
   const formsCount: 1 | 2 =
     mode === 'speed_kick' ? 1 : getRequiredFormsCount(activeMatch, activeAthlete);
+  const effectiveForm1Score = poomsaeVariant === 'freestyle' ? fsForm1Score : form1Score;
+  const effectiveForm2Score = poomsaeVariant === 'freestyle' ? fsForm2Score : form2Score;
+  const effectiveTotalCurrent = poomsaeVariant === 'freestyle' ? fsTotalScoreCurrentForm : totalScoreCurrentForm;
+  const effectiveFinalScoreResult =
+    formsCount === 1
+      ? effectiveForm1Score
+      : Math.round(((effectiveForm1Score + effectiveForm2Score) / 2 + Number.EPSILON) * 1000) / 1000;
+  
   const videoConfig = resolveJudgeVideoConfig(
     activeMatch?.id,
     activeAthlete,
@@ -510,10 +735,7 @@ export default function JudgeStationPage() {
     mode
   );
   const formUnitLabel = 'Gerakan';
-  const finalScoreResult =
-    formsCount === 1
-      ? form1Score
-      : Math.round(((form1Score + form2Score) / 2 + Number.EPSILON) * 1000) / 1000;
+  const finalScoreResult = effectiveFinalScoreResult;
 
   // Speed Kick calculation from settings
   const speedKickConfig = resolveSpeedKickPointConfig(settings);
@@ -694,8 +916,11 @@ export default function JudgeStationPage() {
       try {
         const draftKey = `poomsae_draft_${activeMatch.id}_${judgePosition}`;
         const draft = {
+          poomsaeVariantOverride,
           form1: { accuracy: accuracy1, minorCount: minorCount1, majorCount: majorCount1, speedPower: speedPower1, rhythmTempo: rhythmTempo1, expression: expression1, gamjeomCount: gamjeomCount1 },
           form2: { accuracy: accuracy2, minorCount: minorCount2, majorCount: majorCount2, speedPower: speedPower2, rhythmTempo: rhythmTempo2, expression: expression2, gamjeomCount: gamjeomCount2 },
+          fs1: { tech: fsTech1, pres: fsPres1 },
+          fs2: { tech: fsTech2, pres: fsPres2 },
           hasEvaluatedForm2,
           speedKick: { punches, bodyKicks, headKicks, spinHeadKicks },
           savedAt: new Date().toISOString(),
@@ -706,6 +931,7 @@ export default function JudgeStationPage() {
     return () => clearTimeout(timeout);
   }, [accuracy1, minorCount1, majorCount1, speedPower1, rhythmTempo1, expression1, gamjeomCount1,
       accuracy2, minorCount2, majorCount2, speedPower2, rhythmTempo2, expression2, gamjeomCount2,
+      fsTech1, fsPres1, fsTech2, fsPres2, poomsaeVariantOverride,
       punches, bodyKicks, headKicks, spinHeadKicks, hasEvaluatedForm2,
       isSubmitted, activeMatch, judgePosition]);
 
@@ -737,43 +963,120 @@ export default function JudgeStationPage() {
         const submitForm1 = formsCount === 1 || activeFormTab === 1;
         const submitForm2 = formsCount === 2 && activeFormTab === 2;
 
-        const form1Payload = submitForm1
-          ? {
-              judge_id: judgePosition,
-              judge_position: judgePosition,
-              judge_name: judgeName,
-              accuracy: accuracy1,
-              minor_deductions: minorCount1,
-              major_deductions: majorCount1,
-              speed_power: speedPower1,
-              rhythm_tempo: rhythmTempo1,
-              expression_energy: expression1,
-              presentation_total: pres1,
-              gamjeom_count: gamjeomCount1,
-              gamjeom_penalty: gamjeom1Penalty,
-              total_score: form1Score,
-              submitted_at: submittedAt,
-            }
-          : undefined;
+        let form1Payload;
+        let form2Payload;
 
-        const form2Payload = submitForm2
-          ? {
-              judge_id: judgePosition,
-              judge_position: judgePosition,
-              judge_name: judgeName,
-              accuracy: accuracy2,
-              minor_deductions: minorCount2,
-              major_deductions: majorCount2,
-              speed_power: speedPower2,
-              rhythm_tempo: rhythmTempo2,
-              expression_energy: expression2,
-              presentation_total: pres2,
-              gamjeom_count: gamjeomCount2,
-              gamjeom_penalty: gamjeom2Penalty,
-              total_score: form2Score,
-              submitted_at: submittedAt,
-            }
-          : undefined;
+        if (poomsaeVariant === 'freestyle') {
+          form1Payload = submitForm1
+            ? {
+                judge_id: judgePosition,
+                judge_position: judgePosition,
+                judge_name: judgeName,
+                accuracy: fsTech1Total,
+                minor_deductions: 0,
+                major_deductions: 0,
+                speed_power: 0,
+                rhythm_tempo: 0,
+                expression_energy: 0,
+                presentation_total: fsPres1Total,
+                gamjeom_count: gamjeomCount1,
+                gamjeom_penalty: gamjeom1Penalty,
+                total_score: fsForm1Score,
+                submitted_at: submittedAt,
+                is_freestyle: true,
+                freestyle_technical: {
+                  jump_side_kick: fsTech1.jumpSideKick,
+                  multiple_jump_kick: fsTech1.multipleJumpKick,
+                  spin_kick_gradient: fsTech1.spinKickGradient,
+                  kyeorugi_kicks: fsTech1.kyeorugiKicks,
+                  acrobatic_actions: fsTech1.acrobaticActions,
+                  basic_movements: fsTech1.basicMovements,
+                  technical_total: fsTech1Total,
+                },
+                freestyle_presentation: {
+                  creativity: fsPres1.creativity,
+                  harmony: fsPres1.harmony,
+                  expression_energy: fsPres1.expressionEnergy,
+                  music_choreography: fsPres1.musicChoreography,
+                  presentation_total: fsPres1Total,
+                },
+              }
+            : undefined;
+
+          form2Payload = submitForm2
+            ? {
+                judge_id: judgePosition,
+                judge_position: judgePosition,
+                judge_name: judgeName,
+                accuracy: fsTech2Total,
+                minor_deductions: 0,
+                major_deductions: 0,
+                speed_power: 0,
+                rhythm_tempo: 0,
+                expression_energy: 0,
+                presentation_total: fsPres2Total,
+                gamjeom_count: gamjeomCount2,
+                gamjeom_penalty: gamjeom2Penalty,
+                total_score: fsForm2Score,
+                submitted_at: submittedAt,
+                is_freestyle: true,
+                freestyle_technical: {
+                  jump_side_kick: fsTech2.jumpSideKick,
+                  multiple_jump_kick: fsTech2.multipleJumpKick,
+                  spin_kick_gradient: fsTech2.spinKickGradient,
+                  kyeorugi_kicks: fsTech2.kyeorugiKicks,
+                  acrobatic_actions: fsTech2.acrobaticActions,
+                  basic_movements: fsTech2.basicMovements,
+                  technical_total: fsTech2Total,
+                },
+                freestyle_presentation: {
+                  creativity: fsPres2.creativity,
+                  harmony: fsPres2.harmony,
+                  expression_energy: fsPres2.expressionEnergy,
+                  music_choreography: fsPres2.musicChoreography,
+                  presentation_total: fsPres2Total,
+                },
+              }
+            : undefined;
+        } else {
+          form1Payload = submitForm1
+            ? {
+                judge_id: judgePosition,
+                judge_position: judgePosition,
+                judge_name: judgeName,
+                accuracy: accuracy1,
+                minor_deductions: minorCount1,
+                major_deductions: majorCount1,
+                speed_power: speedPower1,
+                rhythm_tempo: rhythmTempo1,
+                expression_energy: expression1,
+                presentation_total: pres1,
+                gamjeom_count: gamjeomCount1,
+                gamjeom_penalty: gamjeom1Penalty,
+                total_score: form1Score,
+                submitted_at: submittedAt,
+              }
+            : undefined;
+
+          form2Payload = submitForm2
+            ? {
+                judge_id: judgePosition,
+                judge_position: judgePosition,
+                judge_name: judgeName,
+                accuracy: accuracy2,
+                minor_deductions: minorCount2,
+                major_deductions: majorCount2,
+                speed_power: speedPower2,
+                rhythm_tempo: rhythmTempo2,
+                expression_energy: expression2,
+                presentation_total: pres2,
+                gamjeom_count: gamjeomCount2,
+                gamjeom_penalty: gamjeom2Penalty,
+                total_score: form2Score,
+                submitted_at: submittedAt,
+              }
+            : undefined;
+        }
 
         result = await dbService.submitJudgeScores(activeMatch.id, judgePosition, {
           form1: form1Payload,
@@ -907,13 +1210,53 @@ export default function JudgeStationPage() {
             <div className="text-3xl md:text-4xl font-black font-mono tabular-nums text-[#C8102E] my-1">
               {mode === 'speed_kick'
                 ? speedKickTotal.toFixed(1)
-                : formatScore(activeFormTab === 2 ? form2Score : form1Score)}
+                : formatScore(activeFormTab === 2 ? effectiveForm2Score : effectiveForm1Score)}
             </div>
-            {mode === 'poomsae' && formsCount === 2 && activeFormTab === 2 && isForm1Submitted && (
+            {mode === 'poomsae' && (
               <div className="text-xs text-gray-500 mt-1 space-y-0.5 font-mono tabular-nums">
-                <p>{formUnitLabel} 1: <span className="font-bold text-gray-700">{formatScore(form1Score)}</span> (Tersimpan)</p>
-                <p>{formUnitLabel} 2: <span className="font-bold text-gray-700">{formatScore(form2Score)}</span></p>
-                <p>Rata-rata 2 {formUnitLabel}: <span className="font-bold text-[#C8102E]">{formatScore(finalScoreResult)}</span></p>
+                <p>
+                  Format:{' '}
+                  <span className="font-bold text-gray-700">
+                    {poomsaeVariant === 'freestyle' ? 'Freestyle WT (6.0 + 4.0)' : 'Recognized (Standar PBTI)'}
+                  </span>
+                </p>
+                {poomsaeVariant === 'freestyle' ? (
+                  <p>
+                    Teknik:{' '}
+                    <span className="font-bold text-gray-700">
+                      {(activeFormTab === 2 ? fsTech2Total : fsTech1Total).toFixed(2)}
+                    </span>{' '}
+                    · Pres:{' '}
+                    <span className="font-bold text-gray-700">
+                      {(activeFormTab === 2 ? fsPres2Total : fsPres1Total).toFixed(2)}
+                    </span>{' '}
+                    · Gamjeom:{' '}
+                    <span className="font-bold text-rose-600">
+                      -{(activeFormTab === 2 ? gamjeom2Penalty : gamjeom1Penalty).toFixed(2)}
+                    </span>
+                  </p>
+                ) : (
+                  <p>
+                    Akurasi:{' '}
+                    <span className="font-bold text-gray-700">
+                      {formatScore2(activeFormTab === 2 ? accuracy2 : accuracy1)}
+                    </span>{' '}
+                    · Pres:{' '}
+                    <span className="font-bold text-gray-700">
+                      {formatScore2(activeFormTab === 2 ? pres2 : pres1)}
+                    </span>{' '}
+                    · Gamjeom:{' '}
+                    <span className="font-bold text-rose-600">
+                      -{(activeFormTab === 2 ? gamjeom2Penalty : gamjeom1Penalty).toFixed(2)}
+                    </span>
+                  </p>
+                )}
+                {formsCount === 2 && activeFormTab === 2 && isForm1Submitted && (
+                  <p className="pt-0.5">
+                    Rata-rata 2 {formUnitLabel}:{' '}
+                    <span className="font-bold text-[#C8102E]">{formatScore(finalScoreResult)}</span>
+                  </p>
+                )}
               </div>
             )}
             <p className="text-xs font-bold text-gray-800 mt-1">
@@ -1009,12 +1352,14 @@ export default function JudgeStationPage() {
               className={`h-7 px-2.5 rounded-md border text-[11px] font-black uppercase tracking-wide inline-flex items-center gap-1 shrink-0 ${
                 mode === 'speed_kick'
                   ? 'bg-amber-50 text-amber-800 border-amber-300'
-                  : 'bg-red-50 text-[#C8102E] border-red-200'
+                  : poomsaeVariant === 'freestyle'
+                    ? 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-300'
+                    : 'bg-red-50 text-[#C8102E] border-red-200'
               }`}
               title="Kategori penilaian mengikuti video yang dipilih Operator"
             >
               {mode === 'speed_kick' && <Zap className="h-3 w-3 text-amber-600 shrink-0" />}
-              <span>{mode === 'speed_kick' ? 'Speed Kicking' : 'Poomsae'}</span>
+              <span>{mode === 'speed_kick' ? 'Speed Kicking' : poomsaeVariant === 'freestyle' ? 'Freestyle' : 'Poomsae'}</span>
             </span>
           )}
 
@@ -1207,187 +1552,441 @@ export default function JudgeStationPage() {
       {/* ============================================================ */}
       <section className="shrink-0 px-2 lg:px-3 pb-2 pt-0">
         {mode === 'poomsae' ? (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 divide-y md:divide-y-0 lg:divide-x divide-slate-200">
-            {/* ZONE 1: 01. AKURASI */}
-            <div className="lg:col-span-5 p-2 flex flex-col justify-between gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    01. Akurasi
-                  </span>
-                  <span className="text-xl font-black font-mono tabular-nums text-slate-900 leading-none">
-                    {formatScore2(accuracy)}
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums font-bold text-[#C8102E]">
-                    -{(minorCount * 0.1 + majorCount * 0.3).toFixed(2)}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={isSubmitted || history.length === 0}
-                  onClick={handleUndoDeduction}
-                  className="h-6 px-2 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                  title="Undo deduksi terakhir (Backspace / Ctrl+Z)"
-                >
-                  <Undo2 className="h-3 w-3" />
-                  <span>Undo [Bksp]</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                {/* Minor Deduction + Cancel Minor */}
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    disabled={isSubmitted}
-                    onClick={handleMinorDeduction}
-                    className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white border border-orange-600/40 shadow-md shadow-orange-500/25 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    <div className="text-left">
-                      <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MINOR -0.10</div>
-                      <div className="text-[9px] font-bold text-amber-100">[1] / [Q]</div>
-                    </div>
-                    <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
-                      {minorCount}x
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isSubmitted || minorCount === 0}
-                    onClick={handleCancelMinorDeduction}
-                    className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
-                  >
-                    <span className="text-[10px] font-black flex items-center gap-1">
-                      <Undo2 className="h-3 w-3 shrink-0" />
-                      <span>Batal Minor +0.10</span>
-                    </span>
-                    <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[A / Shift+1]</span>
-                  </button>
-                </div>
-
-                {/* Major Deduction + Cancel Major */}
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    disabled={isSubmitted}
-                    onClick={handleMajorDeduction}
-                    className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-700 hover:to-red-800 text-white border border-red-800/40 shadow-md shadow-rose-600/30 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    <div className="text-left">
-                      <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MAYOR -0.30</div>
-                      <div className="text-[9px] font-bold text-rose-100">[9] / [P]</div>
-                    </div>
-                    <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
-                      {majorCount}x
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isSubmitted || majorCount === 0}
-                    onClick={handleCancelMajorDeduction}
-                    className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
-                  >
-                    <span className="text-[10px] font-black flex items-center gap-1">
-                      <Undo2 className="h-3 w-3 shrink-0" />
-                      <span>Batal Mayor +0.30</span>
-                    </span>
-                    <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[S / Shift+9]</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* ZONE 2: 02. PRESENTASI */}
-            <div className="lg:col-span-3 p-2 flex flex-col justify-between gap-1">
-              <div className="flex items-baseline justify-between">
+          <div className="space-y-1.5">
+            {/* Format Bar & Toggle (Recognized vs Freestyle WT) */}
+            <div className="flex flex-wrap items-center justify-between gap-1.5 bg-slate-100/90 px-2.5 py-1 rounded-lg border border-slate-200">
+              <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                  02. Presentasi
+                  Format Penilaian:
                 </span>
-                <span className="text-xs font-black font-mono tabular-nums text-amber-600">
-                  {presentationTotal.toFixed(2)} <span className="text-[10px] text-slate-400 font-semibold">/ 6.00</span>
-                </span>
-              </div>
-
-              <div className="space-y-1">
-                <PresentationSlider
-                  label="Kecepatan & Kekuatan"
-                  value={speedPower}
-                  disabled={isSubmitted}
-                  onChange={setSpeedPower}
-                />
-
-                <PresentationSlider
-                  label="Ritme & Tempo"
-                  value={rhythmTempo}
-                  disabled={isSubmitted}
-                  onChange={setRhythmTempo}
-                />
-
-                <PresentationSlider
-                  label="Ekspresi & Energi"
-                  value={expression}
-                  disabled={isSubmitted}
-                  onChange={setExpression}
-                />
-              </div>
-            </div>
-
-            {/* ZONE 3: 03. GAMJEOM */}
-            <div className="lg:col-span-2 p-2 flex flex-col justify-between gap-1.5">
-              <div className="flex items-baseline justify-between">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                  03. Gamjeom
-                </span>
-                <span className="text-base font-black font-mono tabular-nums text-rose-600 leading-none">
-                  -{(gamjeomCount * 0.30).toFixed(2)}
-                </span>
-              </div>
-
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  disabled={isSubmitted}
-                  onClick={handleGamjeom}
-                  className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-purple-700 to-fuchsia-700 hover:from-purple-800 hover:to-fuchsia-800 text-white border border-purple-800/40 shadow-md shadow-purple-600/30 font-black text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <AlertTriangle className="h-4 w-4 text-yellow-300 shrink-0" />
-                  <span>+ Gamjeom (-0.30)</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSubmitted || gamjeomCount === 0}
-                  onClick={handleResetGamjeom}
-                  className="w-full h-8 rounded-md text-[10px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
-                >
-                  Reset ({gamjeomCount}x)
-                </button>
-              </div>
-            </div>
-
-            {/* ZONE 4: SKOR AKHIR & KIRIM NILAI */}
-            <div className="lg:col-span-2 bg-slate-900 text-white p-2 flex flex-col justify-between gap-1.5">
-              <div>
-                <div className="flex items-baseline justify-between gap-1">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Form {activeFormTab}
-                  </span>
-                  <span className="text-2xl font-black font-mono tabular-nums text-white leading-none">
-                    {formatScore(totalScoreCurrentForm)}
-                  </span>
-                </div>
-                <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-1 flex items-center justify-between">
-                  <span className="text-slate-400">Ak {formatScore2(accuracy)} · Pr {formatScore2(presentationTotal)}</span>
-                  {formsCount === 2 && (isForm1Submitted && (activeFormTab === 2 || isForm2Submitted)) && (
-                    <span className="text-rose-300 font-bold">Avg {formatScore(finalScoreResult)}</span>
-                  )}
+                <div className="flex items-center bg-white p-0.5 rounded-md border border-slate-300 shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setPoomsaeVariantOverride('recognized')}
+                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all cursor-pointer ${
+                      poomsaeVariant === 'recognized'
+                        ? 'bg-[#C8102E] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Recognized (Standar PBTI)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPoomsaeVariantOverride('freestyle')}
+                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all cursor-pointer ${
+                      poomsaeVariant === 'freestyle'
+                        ? 'bg-[#C8102E] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Freestyle (WT 6.0 + 4.0)
+                  </button>
                 </div>
               </div>
 
-              {renderSubmitAction()}
+              <div className="flex items-center gap-2 text-[10px]">
+                {matchIsFreestyle && (
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold border border-amber-300 flex items-center gap-1">
+                    <span>✨</span>
+                    <span>Kategori Terdeteksi: Freestyle</span>
+                  </span>
+                )}
+                {poomsaeVariant === 'freestyle' ? (
+                  <span className="text-slate-600 font-medium hidden md:inline">
+                    Standar WT: 6 Elemen Teknik (Maks 6.00) + 4 Elemen Presentasi (Maks 4.00) · Gamjeom (-0.30)
+                  </span>
+                ) : (
+                  <span className="text-slate-600 font-medium hidden md:inline">
+                    Standar PBTI: Akurasi (4.00 - Deduksi) + Presentasi (Maks 6.00) · Gamjeom (-0.30)
+                  </span>
+                )}
+              </div>
             </div>
+
+            {poomsaeVariant === 'freestyle' ? (
+              /* ============================================================ */
+              /* FREESTYLE POOMSAE SCORING DECK (WT RULES) */
+              /* ============================================================ */
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 divide-y md:divide-y-0 lg:divide-x divide-slate-200">
+                {/* ZONE 1: 01. TEKNIK (MAKS 6.00) */}
+                <div className="lg:col-span-5 p-2 flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                        01. Keterampilan Teknik
+                      </span>
+                      <span className="text-xl font-black font-mono tabular-nums text-slate-900 leading-none">
+                        {fsTechTotal.toFixed(2)}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-400">
+                        / 6.00
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitted}
+                      onClick={handleResetFsDefaults}
+                      className="h-6 px-2 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      title="Reset semua elemen ke standar tengah (0.60)"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      <span>Reset (0.60)</span>
+                    </button>
+                  </div>
+
+                  {/* 6 Compulsory Technical Elements (5 Foot Tech + 1 Basic Movements) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2 gap-y-1">
+                    <PresentationSlider
+                      label="1. Lompat Tendangan Samping"
+                      value={fsTech.jumpSideKick}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('jumpSideKick', v)}
+                    />
+                    <PresentationSlider
+                      label="2. Tendangan Lompat Depan"
+                      value={fsTech.multipleJumpKick}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('multipleJumpKick', v)}
+                    />
+                    <PresentationSlider
+                      label="3. Derajat Putaran (540°/720°)"
+                      value={fsTech.spinKickGradient}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('spinKickGradient', v)}
+                    />
+                    <PresentationSlider
+                      label="4. Rangkaian Tendangan Kyeorugi"
+                      value={fsTech.kyeorugiKicks}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('kyeorugiKicks', v)}
+                    />
+                    <PresentationSlider
+                      label="5. Gerakan Akrobatik & Tendangan"
+                      value={fsTech.acrobaticActions}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('acrobaticActions', v)}
+                    />
+                    <PresentationSlider
+                      label="6. Kuda-kuda & Gerakan Dasar"
+                      value={fsTech.basicMovements}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsTech('basicMovements', v)}
+                    />
+                  </div>
+                </div>
+
+                {/* ZONE 2: 02. PRESENTASI (MAKS 4.00) */}
+                <div className="lg:col-span-3 p-2 flex flex-col justify-between gap-1">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      02. Presentasi
+                    </span>
+                    <span className="text-xs font-black font-mono tabular-nums text-amber-600">
+                      {fsPresTotal.toFixed(2)} <span className="text-[10px] text-slate-400 font-semibold">/ 4.00</span>
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <PresentationSlider
+                      label="Kreativitas & Orisinalitas"
+                      value={fsPres.creativity}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsPres('creativity', v)}
+                    />
+                    <PresentationSlider
+                      label="Keselarasan & Sinkronisasi"
+                      value={fsPres.harmony}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsPres('harmony', v)}
+                    />
+                    <PresentationSlider
+                      label="Ekspresi Energi & Semangat"
+                      value={fsPres.expressionEnergy}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsPres('expressionEnergy', v)}
+                    />
+                    <PresentationSlider
+                      label="Musik & Ritme Koreografi"
+                      value={fsPres.musicChoreography}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      disabled={isSubmitted}
+                      onChange={(v) => handleUpdateFsPres('musicChoreography', v)}
+                    />
+                  </div>
+                </div>
+
+                {/* ZONE 3: 03. GAMJEOM */}
+                <div className="lg:col-span-2 p-2 flex flex-col justify-between gap-1.5">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      03. Gamjeom
+                    </span>
+                    <span className="text-base font-black font-mono tabular-nums text-rose-600 leading-none">
+                      -{(gamjeomCount * 0.30).toFixed(2)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      disabled={isSubmitted}
+                      onClick={handleGamjeom}
+                      className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-purple-700 to-fuchsia-700 hover:from-purple-800 hover:to-fuchsia-800 text-white border border-purple-800/40 shadow-md shadow-purple-600/30 font-black text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <AlertTriangle className="h-4 w-4 text-yellow-300 shrink-0" />
+                      <span>+ Gamjeom (-0.30)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitted || gamjeomCount === 0}
+                      onClick={handleResetGamjeom}
+                      className="w-full h-8 rounded-md text-[10px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    >
+                      Reset ({gamjeomCount}x)
+                    </button>
+                  </div>
+                </div>
+
+                {/* ZONE 4: SKOR AKHIR & KIRIM NILAI */}
+                <div className="lg:col-span-2 bg-slate-900 text-white p-2 flex flex-col justify-between gap-1.5">
+                  <div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {formUnitLabel} {activeFormTab} (Freestyle)
+                      </span>
+                      <span className="text-2xl font-black font-mono tabular-nums text-white leading-none">
+                        {formatScore(effectiveTotalCurrent)}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-1 flex items-center justify-between">
+                      <span className="text-slate-400">Tek {fsTechTotal.toFixed(2)} · Pr {fsPresTotal.toFixed(2)}</span>
+                      {formsCount === 2 && (isForm1Submitted && (activeFormTab === 2 || isForm2Submitted)) && (
+                        <span className="text-rose-300 font-bold">Avg {formatScore(finalScoreResult)}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {renderSubmitAction()}
+                </div>
+              </div>
+            ) : (
+              /* ============================================================ */
+              /* RECOGNIZED POOMSAE SCORING DECK (STANDAR PBTI) */
+              /* ============================================================ */
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 divide-y md:divide-y-0 lg:divide-x divide-slate-200">
+                {/* ZONE 1: 01. AKURASI */}
+                <div className="lg:col-span-5 p-2 flex flex-col justify-between gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                        01. Akurasi
+                      </span>
+                      <span className="text-xl font-black font-mono tabular-nums text-slate-900 leading-none">
+                        {formatScore2(accuracy)}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums font-bold text-[#C8102E]">
+                        -{(minorCount * 0.1 + majorCount * 0.3).toFixed(2)}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitted || history.length === 0}
+                      onClick={handleUndoDeduction}
+                      className="h-6 px-2 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      title="Undo deduksi terakhir (Backspace / Ctrl+Z)"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      <span>Undo [Bksp]</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {/* Minor Deduction + Cancel Minor */}
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        disabled={isSubmitted}
+                        onClick={handleMinorDeduction}
+                        className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white border border-orange-600/40 shadow-md shadow-orange-500/25 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <div className="text-left">
+                          <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MINOR -0.10</div>
+                          <div className="text-[9px] font-bold text-amber-100">[1] / [Q]</div>
+                        </div>
+                        <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
+                          {minorCount}x
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSubmitted || minorCount === 0}
+                        onClick={handleCancelMinorDeduction}
+                        className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
+                      >
+                        <span className="text-[10px] font-black flex items-center gap-1">
+                          <Undo2 className="h-3 w-3 shrink-0" />
+                          <span>Batal Minor +0.10</span>
+                        </span>
+                        <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[A / Shift+1]</span>
+                      </button>
+                    </div>
+
+                    {/* Major Deduction + Cancel Major */}
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        disabled={isSubmitted}
+                        onClick={handleMajorDeduction}
+                        className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-700 hover:to-red-800 text-white border border-red-800/40 shadow-md shadow-rose-600/30 flex items-center justify-between transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        <div className="text-left">
+                          <div className="text-xs font-black tracking-tight leading-tight drop-shadow-xs">MAYOR -0.30</div>
+                          <div className="text-[9px] font-bold text-rose-100">[9] / [P]</div>
+                        </div>
+                        <span className="font-mono tabular-nums text-xs font-black bg-black/25 text-white ring-1 ring-white/40 px-2 py-0.5 rounded-md">
+                          {majorCount}x
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSubmitted || majorCount === 0}
+                        onClick={handleCancelMajorDeduction}
+                        className="w-full h-8 px-2 rounded-md bg-emerald-500 hover:bg-emerald-600 text-white border border-emerald-600/40 shadow-xs flex items-center justify-between transition-all cursor-pointer active:scale-[0.98] disabled:opacity-35 disabled:cursor-not-allowed"
+                      >
+                        <span className="text-[10px] font-black flex items-center gap-1">
+                          <Undo2 className="h-3 w-3 shrink-0" />
+                          <span>Batal Mayor +0.30</span>
+                        </span>
+                        <span className="text-[9px] font-bold text-emerald-100 hidden sm:inline">[S / Shift+9]</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* ZONE 2: 02. PRESENTASI */}
+                <div className="lg:col-span-3 p-2 flex flex-col justify-between gap-1">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      02. Presentasi
+                    </span>
+                    <span className="text-xs font-black font-mono tabular-nums text-amber-600">
+                      {presentationTotal.toFixed(2)} <span className="text-[10px] text-slate-400 font-semibold">/ 6.00</span>
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <PresentationSlider
+                      label="Kecepatan & Kekuatan"
+                      value={speedPower}
+                      disabled={isSubmitted}
+                      onChange={setSpeedPower}
+                    />
+
+                    <PresentationSlider
+                      label="Ritme & Tempo"
+                      value={rhythmTempo}
+                      disabled={isSubmitted}
+                      onChange={setRhythmTempo}
+                    />
+
+                    <PresentationSlider
+                      label="Ekspresi & Energi"
+                      value={expression}
+                      disabled={isSubmitted}
+                      onChange={setExpression}
+                    />
+                  </div>
+                </div>
+
+                {/* ZONE 3: 03. GAMJEOM */}
+                <div className="lg:col-span-2 p-2 flex flex-col justify-between gap-1.5">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      03. Gamjeom
+                    </span>
+                    <span className="text-base font-black font-mono tabular-nums text-rose-600 leading-none">
+                      -{(gamjeomCount * 0.30).toFixed(2)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      disabled={isSubmitted}
+                      onClick={handleGamjeom}
+                      className="w-full h-11 px-2.5 rounded-lg bg-gradient-to-r from-purple-700 to-fuchsia-700 hover:from-purple-800 hover:to-fuchsia-800 text-white border border-purple-800/40 shadow-md shadow-purple-600/30 font-black text-[11px] flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-[0.97] disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <AlertTriangle className="h-4 w-4 text-yellow-300 shrink-0" />
+                      <span>+ Gamjeom (-0.30)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitted || gamjeomCount === 0}
+                      onClick={handleResetGamjeom}
+                      className="w-full h-8 rounded-md text-[10px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                    >
+                      Reset ({gamjeomCount}x)
+                    </button>
+                  </div>
+                </div>
+
+                {/* ZONE 4: SKOR AKHIR & KIRIM NILAI */}
+                <div className="lg:col-span-2 bg-slate-900 text-white p-2 flex flex-col justify-between gap-1.5">
+                  <div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {formUnitLabel} {activeFormTab}
+                      </span>
+                      <span className="text-2xl font-black font-mono tabular-nums text-white leading-none">
+                        {formatScore(totalScoreCurrentForm)}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-300 font-mono tabular-nums mt-1 flex items-center justify-between">
+                      <span className="text-slate-400">Ak {formatScore2(accuracy)} · Pr {formatScore2(presentationTotal)}</span>
+                      {formsCount === 2 && (isForm1Submitted && (activeFormTab === 2 || isForm2Submitted)) && (
+                        <span className="text-rose-300 font-bold">Avg {formatScore(finalScoreResult)}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {renderSubmitAction()}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           /* SPEED KICKING CONTROL DECK DIRECTLY BELOW VIDEO */

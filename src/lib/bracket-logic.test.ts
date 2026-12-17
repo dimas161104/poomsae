@@ -17,6 +17,8 @@ import {
   resolveSpeedKickPointConfig,
   mergeTournamentSettingsWithDefaults,
   calculateSpeedKickJudgePoints,
+  isFreestyleMatch,
+  normalizeJudgeScoreDetail,
 } from './bracket-logic';
 import {
   parseYouTubeTimestampSeconds,
@@ -726,6 +728,156 @@ test('16. Speed Kicking: Pukulan=1, Badan=1, Kepala=2, Putar=2 defaults & calcul
   assert.equal(legacyCalc.total_points, 11);
 });
 
+test('17. Freestyle Poomsae: Technical=6.0, Presentation=4.0, Gamjeom and averaging across judges', () => {
+  // Detection helper
+  assert.equal(isFreestyleMatch({ category_name: 'Freestyle Poomsae Senior Putra' } as Match), true);
+  assert.equal(isFreestyleMatch({ category_name: 'Prestasi Cadet Putri' } as Match), false);
+  assert.equal(isFreestyleMatch(undefined, { category_name: 'Individu Freestyle Putri' } as Athlete), true);
 
+  // Normalize single judge freestyle score detail
+  const rawFsDetail: ScoreDetail = {
+    judge_id: 'J1',
+    judge_position: 'J1',
+    judge_name: 'Wasit 1',
+    accuracy: 0,
+    minor_deductions: 0,
+    major_deductions: 0,
+    speed_power: 0,
+    rhythm_tempo: 0,
+    expression_energy: 0,
+    presentation_total: 0,
+    gamjeom_count: 1,
+    gamjeom_penalty: 0.3,
+    total_score: 0,
+    submitted_at: '2026-12-17T10:00:00.000Z',
+    is_freestyle: true,
+    freestyle_technical: {
+      jump_side_kick: 0.8,
+      multiple_jump_kick: 0.7,
+      spin_kick_gradient: 0.9,
+      kyeorugi_kicks: 0.6,
+      acrobatic_actions: 0.8,
+      basic_movements: 0.7,
+      technical_total: 4.5,
+    },
+    freestyle_presentation: {
+      creativity: 0.8,
+      harmony: 0.8,
+      expression_energy: 0.7,
+      music_choreography: 0.9,
+      presentation_total: 3.2,
+    },
+  };
 
+  const normalized = normalizeJudgeScoreDetail(rawFsDetail, BASE_SETTINGS);
+  assert.equal(normalized.accuracy, 4.5);
+  assert.equal(normalized.presentation_total, 3.2);
+  assert.equal(normalized.gamjeom_penalty, 0.3);
+  assert.equal(normalized.total_score, 7.4);
 
+  // Clamping test: technical capped at 6.0, presentation at 4.0
+  const maxFsDetail: ScoreDetail = {
+    ...rawFsDetail,
+    gamjeom_count: 0,
+    gamjeom_penalty: 0,
+    freestyle_technical: {
+      jump_side_kick: 1.0,
+      multiple_jump_kick: 1.0,
+      spin_kick_gradient: 1.0,
+      kyeorugi_kicks: 1.0,
+      acrobatic_actions: 1.0,
+      basic_movements: 1.0,
+      technical_total: 6.0,
+    },
+    freestyle_presentation: {
+      creativity: 1.0,
+      harmony: 1.0,
+      expression_energy: 1.0,
+      music_choreography: 1.0,
+      presentation_total: 4.0,
+    },
+  };
+  const maxNormalized = normalizeJudgeScoreDetail(maxFsDetail, BASE_SETTINGS);
+  assert.equal(maxNormalized.accuracy, 6.0);
+  assert.equal(maxNormalized.presentation_total, 4.0);
+  assert.equal(maxNormalized.total_score, 10.0);
+
+  // Match score averaging across 3 judges
+  const fsJudge2: ScoreDetail = {
+    ...rawFsDetail,
+    judge_id: 'J2',
+    judge_position: 'J2',
+    freestyle_technical: {
+      jump_side_kick: 0.7,
+      multiple_jump_kick: 0.7,
+      spin_kick_gradient: 0.8,
+      kyeorugi_kicks: 0.6,
+      acrobatic_actions: 0.7,
+      basic_movements: 0.7,
+      technical_total: 4.2,
+    },
+    freestyle_presentation: {
+      creativity: 0.7,
+      harmony: 0.7,
+      expression_energy: 0.7,
+      music_choreography: 0.7,
+      presentation_total: 2.8,
+    },
+  };
+  const fsJudge3: ScoreDetail = {
+    ...rawFsDetail,
+    judge_id: 'J3',
+    judge_position: 'J3',
+    freestyle_technical: {
+      jump_side_kick: 0.8,
+      multiple_jump_kick: 0.8,
+      spin_kick_gradient: 0.8,
+      kyeorugi_kicks: 0.7,
+      acrobatic_actions: 0.8,
+      basic_movements: 0.8,
+      technical_total: 4.7,
+    },
+    freestyle_presentation: {
+      creativity: 0.8,
+      harmony: 0.8,
+      expression_energy: 0.8,
+      music_choreography: 0.8,
+      presentation_total: 3.2,
+    },
+  };
+
+  const fsMatch: Match = {
+    id: 'm-fs-01',
+    match_number: 201,
+    arena_code: 'A',
+    athlete_id: 'ath-fs-1',
+    category_name: 'Freestyle Poomsae Senior',
+    category_type: 'prestasi',
+    level: 'prestasi',
+    participation_type: 'individu',
+    round: 'final',
+    forms_count: 1,
+    poomsae_1: 'Freestyle Poomsae',
+    active_form: 1,
+    status: 'aktif',
+    is_current: true,
+    operator_notes: '',
+    final_score: null,
+    scores: {
+      form1_scores: {
+        J1: normalizeJudgeScoreDetail(rawFsDetail, BASE_SETTINGS),
+        J2: normalizeJudgeScoreDetail(fsJudge2, BASE_SETTINGS),
+        J3: normalizeJudgeScoreDetail(fsJudge3, BASE_SETTINGS),
+      },
+      form2_scores: {},
+    },
+    started_at: null,
+    completed_at: null,
+    created_at: '2026-12-17T10:00:00.000Z',
+    updated_at: '2026-12-17T10:05:00.000Z',
+  };
+
+  const matchCalc = calculateMatchFinalScore(fsMatch, BASE_SETTINGS);
+  assert.equal(matchCalc.form1Score, 7.233);
+  assert.equal(matchCalc.finalScore, 7.233);
+});

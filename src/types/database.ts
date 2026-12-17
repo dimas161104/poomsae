@@ -138,6 +138,23 @@ export interface ScoreDetail {
   is_lowest?: boolean;
   is_counted?: boolean;
   submitted_at: string;
+  is_freestyle?: boolean;
+  freestyle_technical?: {
+    jump_side_kick: number;
+    multiple_jump_kick: number;
+    spin_kick_gradient: number;
+    kyeorugi_kicks: number;
+    acrobatic_actions: number;
+    basic_movements: number;
+    technical_total: number;
+  };
+  freestyle_presentation?: {
+    creativity: number;
+    harmony: number;
+    expression_energy: number;
+    music_choreography: number;
+    presentation_total: number;
+  };
 }
 
 export interface SpeedKickScoreDetail {

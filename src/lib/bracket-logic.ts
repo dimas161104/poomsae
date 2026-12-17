@@ -444,26 +444,46 @@ export function normalizeJudgeScoreDetail(
   detail: ScoreDetail,
   settings?: TournamentSettings
 ): ScoreDetail {
-  const accuracyBase = settings?.accuracy_base ?? 4.0;
-  const presentationMax = settings?.presentation_max ?? 6.0;
+  const isFreestyle = Boolean(detail.is_freestyle);
+  const accuracyBase = isFreestyle ? 6.0 : (settings?.accuracy_base ?? 4.0);
+  const presentationMax = isFreestyle ? 4.0 : (settings?.presentation_max ?? 6.0);
   const gamjeomUnit = settings?.gamjeom_penalty ?? 0.3;
 
-  const rawAccuracy = Number(detail.accuracy);
+  let rawAccuracy = Number(detail.accuracy);
+  if (isFreestyle && detail.freestyle_technical) {
+    const ft = detail.freestyle_technical;
+    rawAccuracy =
+      (ft.jump_side_kick || 0) +
+      (ft.multiple_jump_kick || 0) +
+      (ft.spin_kick_gradient || 0) +
+      (ft.kyeorugi_kicks || 0) +
+      (ft.acrobatic_actions || 0) +
+      (ft.basic_movements || 0);
+  }
   const accuracy = Number.isFinite(rawAccuracy)
     ? Math.max(0, Math.min(accuracyBase, roundTo2(rawAccuracy)))
     : 0;
 
-  const hasComponents =
-    typeof detail.speed_power === 'number' &&
-    Number.isFinite(detail.speed_power) &&
-    typeof detail.rhythm_tempo === 'number' &&
-    Number.isFinite(detail.rhythm_tempo) &&
-    typeof detail.expression_energy === 'number' &&
-    Number.isFinite(detail.expression_energy);
-
-  const rawPresentation = hasComponents
-    ? detail.speed_power + detail.rhythm_tempo + detail.expression_energy
-    : Number(detail.presentation_total);
+  let rawPresentation = Number(detail.presentation_total);
+  if (isFreestyle && detail.freestyle_presentation) {
+    const fp = detail.freestyle_presentation;
+    rawPresentation =
+      (fp.creativity || 0) +
+      (fp.harmony || 0) +
+      (fp.expression_energy || 0) +
+      (fp.music_choreography || 0);
+  } else {
+    const hasComponents =
+      typeof detail.speed_power === 'number' &&
+      Number.isFinite(detail.speed_power) &&
+      typeof detail.rhythm_tempo === 'number' &&
+      Number.isFinite(detail.rhythm_tempo) &&
+      typeof detail.expression_energy === 'number' &&
+      Number.isFinite(detail.expression_energy);
+    if (hasComponents) {
+      rawPresentation = detail.speed_power + detail.rhythm_tempo + detail.expression_energy;
+    }
+  }
   const presentationTotal = Number.isFinite(rawPresentation)
     ? Math.max(0, Math.min(presentationMax, roundTo2(rawPresentation)))
     : 0;
