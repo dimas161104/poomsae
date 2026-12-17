@@ -124,6 +124,10 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
     }
 
+    function isValidOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
     // =========================================================================
     // VALIDATION BLUEPRINTS (Anti-Update-Gap & Blueprint Synchronicity)
     // =========================================================================
@@ -198,6 +202,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'dan_level', 64)
         && isValidOptionalString(data, 'youtube_url', 300)
         && isValidOptionalString(data, 'youtube_url_2', 300)
+        && isValidOptionalInt(data, 'form2_start_seconds', 0, 7200)
         && data.verification_status is string && data.verification_status in ['menunggu', 'terverifikasi', 'ditolak']
         && isValidOptionalString(data, 'verification_notes', 300)
         && data.created_at is string && data.created_at.size() <= 64
@@ -507,8 +512,8 @@ service cloud.firestore {
           'id', 'name', 'athlete2_name', 'initials', 'category_id', 'category_name',
           'category_type', 'level', 'participation_type', 'contingent', 'province',
           'age_group', 'gender', 'dan_level', 'youtube_url', 'youtube_url_2',
-          'verification_status', 'verification_notes', 'created_at', 'updated_at',
-          'createdAt', 'updatedAt'
+          'form2_start_seconds', 'verification_status', 'verification_notes', 'created_at',
+          'updated_at', 'createdAt', 'updatedAt'
         ])
         && isValidAthlete(incoming(), athleteId)
         && incoming().createdAt == request.time
@@ -523,7 +528,8 @@ service cloud.firestore {
           'name', 'athlete2_name', 'initials', 'category_id', 'category_name',
           'category_type', 'level', 'participation_type', 'contingent', 'province',
           'age_group', 'gender', 'dan_level', 'youtube_url', 'youtube_url_2',
-          'verification_status', 'verification_notes', 'updated_at', 'updatedAt'
+          'form2_start_seconds', 'verification_status', 'verification_notes', 'updated_at',
+          'updatedAt'
         ]);
       allow delete: if isValidId(athleteId) && isAdmin();
     }

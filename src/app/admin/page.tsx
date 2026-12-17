@@ -20,6 +20,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { TournamentSettings, Athlete, Judge, Category, User, Match, CategoryType, AthleteLevel, ParticipationType, SportBranch, BranchFilter, BracketDrawing } from '@/types/database';
 import {
   formatScore,
+  formatMinSecLabel,
+  splitSecondsToMinSec,
+  combineMinSecToSeconds,
   getYouTubeEmbedUrl,
   getActiveArenaCodes,
   buildArenaNames,
@@ -41,6 +44,7 @@ import {
   getMatchJudgeScoreBreakdown,
   getRequiredFormsCount,
   isPrestasiTwoVideoTarget,
+  resolveJudgeVideoConfig,
   type PrestasiBracketClass,
   type PemulaBracketClass,
   type PemulaPoolGroup,
@@ -118,6 +122,8 @@ function AdminContent() {
   const [editingAthlete, setEditingAthlete] = useState<Athlete | null>(null);
   const [editingAthleteBranch, setEditingAthleteBranch] = useState<'poomsae' | 'speed_kick'>('poomsae');
   const [editingPoomsaeStyle, setEditingPoomsaeStyle] = useState<PoomsaeStyle>('Recognized');
+  const [editingForm2Min, setEditingForm2Min] = useState<string>('');
+  const [editingForm2Sec, setEditingForm2Sec] = useState<string>('');
   const [isSavingAthlete, setIsSavingAthlete] = useState(false);
   const [athleteToDelete, setAthleteToDelete] = useState<Athlete | null>(null);
   const [isDeletingAthlete, setIsDeletingAthlete] = useState(false);
@@ -268,6 +274,8 @@ function AdminContent() {
     dan_level: 'Dan I',
     youtube_url: '',
     youtube_url_2: '',
+    form2_start_min: '',
+    form2_start_sec: '',
   });
 
   const handleSelectFormBranch = (nextBranch: SportBranch) => {
@@ -366,12 +374,30 @@ function AdminContent() {
     );
   };
 
+  const handleUpdateForm2StartSeconds = (id: string, seconds: number | null) => {
+    const ath = athletes.find((a) => a.id === id);
+    if (!ath) return;
+    if ((ath.form2_start_seconds ?? null) === (seconds ?? null)) return;
+    const updated: Athlete = { ...ath, form2_start_seconds: seconds };
+    void dbService.updateAthlete(updated);
+    const label = formatMinSecLabel(seconds);
+    setAlertMessage(
+      label
+        ? `Waktu mulai Gerakan 2 atlet "${ath.name}" disimpan (${label}).`
+        : `Waktu mulai Gerakan 2 atlet "${ath.name}" dikosongkan.`
+    );
+  };
+
   const handleOpenEditAthlete = (ath: Athlete) => {
     const isSpeedKick = isSpeedKickEntry(ath);
     const detectedStyle: PoomsaeStyle =
       ath.category_name?.toLowerCase().includes('freestyle') ? 'Freestyle' : 'Recognized';
     setEditingAthleteBranch(isSpeedKick ? 'speed_kick' : 'poomsae');
     setEditingPoomsaeStyle(detectedStyle);
+    const hasStart = typeof ath.form2_start_seconds === 'number' && ath.form2_start_seconds > 0;
+    const split = splitSecondsToMinSec(ath.form2_start_seconds);
+    setEditingForm2Min(hasStart ? String(split.minutes) : '');
+    setEditingForm2Sec(hasStart ? String(split.seconds).padStart(2, '0') : '');
     setEditingAthlete({
       ...ath,
       level: isSpeedKick ? null : ath.level || (ath.category_type === 'festival' ? 'pemula' : 'prestasi'),
@@ -445,6 +471,9 @@ function AdminContent() {
       province: (editingAthlete.province || '').trim() || '-',
       youtube_url: trimmedUrl1 || null,
       youtube_url_2: !isSpeedKick && resolvedLevel === 'prestasi' && trimmedUrl2 ? trimmedUrl2 : null,
+      form2_start_seconds: !isSpeedKick
+        ? combineMinSecToSeconds(editingForm2Min, editingForm2Sec)
+        : null,
       verification_notes: (editingAthlete.verification_notes || '').trim() || null,
       updated_at: new Date().toISOString(),
     };
@@ -542,6 +571,10 @@ function AdminContent() {
         !isSpeedKick && resolvedLevel === 'prestasi' && newAthlete.youtube_url_2.trim()
           ? newAthlete.youtube_url_2.trim()
           : null,
+      form2_start_seconds:
+        !isSpeedKick && resolvedLevel === 'prestasi'
+          ? combineMinSecToSeconds(newAthlete.form2_start_min, newAthlete.form2_start_sec)
+          : null,
       verification_status: 'terverifikasi',
       verification_notes: `Didaftarkan di cabang ${isSpeedKick ? 'Speed Kicking' : `Poomsae ${newAthlete.poomsae_style}`}`,
       created_at: new Date().toISOString(),
@@ -565,6 +598,8 @@ function AdminContent() {
       dan_level: isSpeedKick ? 'Geup 4' : newAthlete.level === 'pemula' ? 'Geup 4' : 'Dan I',
       youtube_url: '',
       youtube_url_2: '',
+      form2_start_min: '',
+      form2_start_sec: '',
     });
   };
 
@@ -847,7 +882,7 @@ function AdminContent() {
 
     dbService.addMatches(newMatches);
     setAlertMessage(
-      `Berhasil menjadwalkan ${newMatches.length} atlet kelas "${cls.className}" (${cls.isDirectFinal ? 'Langsung Final' : 'Penyisihan'}${cls.isDrawn ? ' sesuai Urutan Tampil hasil drawing' : ''}) ke Lapangan ${targetArena}!`
+      `Berhasil menjadwalkan ${newMatches.length} atlet kelas "${cls.className}" (${cls.isDirectFinal ? 'Final' : 'Penyisihan'}${cls.isDrawn ? ' sesuai hasil drawing' : ''}) ke Lapangan ${targetArena}!`
     );
   };
 
@@ -1969,34 +2004,45 @@ function AdminContent() {
                       const liveAth =
                         athletes.find((a) => a.id === currentArenaMatch.athlete_id) ||
                         currentArenaMatch.athlete;
-                      const isTwoVideos = isPrestasiTwoVideoTarget(currentArenaMatch, liveAth);
-                      const isForm2Active = isTwoVideos && currentArenaMatch.active_form === 2;
-                      const previewUrl = isForm2Active
-                        ? liveAth?.youtube_url_2 || null
-                        : liveAth?.youtube_url || null;
+                      const isSpeedKick = currentArenaMatch.category_type === 'speed_kick';
+                      const formsCount: 1 | 2 = isSpeedKick
+                        ? 1
+                        : getRequiredFormsCount(currentArenaMatch, liveAth);
+                      const activeForm: 1 | 2 =
+                        !isSpeedKick && currentArenaMatch.active_form === 2 ? 2 : 1;
+                      const videoCfg = resolveJudgeVideoConfig(
+                        currentArenaMatch.id,
+                        liveAth,
+                        activeForm,
+                        formsCount,
+                        isSpeedKick ? 'speed_kick' : 'poomsae'
+                      );
+                      const startLabel = formatMinSecLabel(videoCfg.startSeconds);
                       return (
                         <div>
                           <span className="text-xs font-bold text-gray-700 flex items-center gap-1.5 mb-1.5">
                             <Video className="w-3.5 h-3.5 text-red-600" /> Video Rekaman YouTube
-                            {isTwoVideos && (
+                            {formsCount === 2 && (
                               <Badge variant="outline" className="text-[10px] ml-1">
-                                Video {isForm2Active ? 2 : 1}
+                                Gerakan {activeForm}
+                                {videoCfg.isSingleVideoTwoForms ? ' · 1 Video' : ''}
+                                {startLabel ? ` · Mulai ${startLabel}` : ''}
                               </Badge>
                             )}
                           </span>
                           <div className="w-full h-56 bg-black rounded-xl overflow-hidden flex items-center justify-center">
-                            {previewUrl ? (
+                            {videoCfg.videoUrl ? (
                               <iframe
-                                key={`${currentArenaMatch.id}-f${currentArenaMatch.active_form}-${previewUrl}`}
+                                key={videoCfg.iframeKey}
                                 className="w-full h-full"
-                                src={getYouTubeEmbedUrl(previewUrl) || ''}
+                                src={getYouTubeEmbedUrl(videoCfg.videoUrl, videoCfg.startSeconds) || ''}
                                 title="Video Atlet"
                                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                                 allowFullScreen
                               />
                             ) : (
                               <span className="text-gray-400 text-xs">
-                                {isForm2Active
+                                {activeForm === 2 && !videoCfg.isSingleVideoTwoForms
                                   ? 'Link YouTube Video 2 belum tersedia'
                                   : 'Link YouTube belum tersedia'}
                               </span>
@@ -2429,17 +2475,52 @@ function AdminContent() {
                   </div>
 
                   {activeFormBranch === 'poomsae' && newAthlete.level === 'prestasi' && (
-                    <div className="sm:col-span-2">
-                      <label className="block font-bold text-[#C8102E] mb-1">
-                        Tautan Video YouTube 2 (Poomsae Form 2 — Prestasi)
-                      </label>
-                      <Input
-                        placeholder="https://youtube.com/watch?v=... (Gerakan ke-2)"
-                        value={newAthlete.youtube_url_2}
-                        onChange={e => setNewAthlete({ ...newAthlete, youtube_url_2: e.target.value })}
-                        className="text-xs h-9 border-red-200 bg-red-50/20"
-                      />
-                    </div>
+                    <>
+                      <div className="sm:col-span-2">
+                        <label className="block font-bold text-[#C8102E] mb-1">
+                          Tautan Video YouTube 2 (Poomsae Form 2 — Opsional jika 1 Video)
+                        </label>
+                        <Input
+                          placeholder="https://youtube.com/watch?v=... (Kosongkan jika 1 video)"
+                          value={newAthlete.youtube_url_2}
+                          onChange={e => setNewAthlete({ ...newAthlete, youtube_url_2: e.target.value })}
+                          className="text-xs h-9 border-red-200 bg-red-50/20"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Mulai Gerakan 2 di 1 Video (Menit : Detik — Opsional)
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={120}
+                            placeholder="Menit"
+                            value={newAthlete.form2_start_min}
+                            onChange={(e) =>
+                              setNewAthlete({ ...newAthlete, form2_start_min: e.target.value })
+                            }
+                            className="text-xs h-9 w-24 font-mono"
+                          />
+                          <span className="font-black text-gray-500">:</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={59}
+                            placeholder="Detik"
+                            value={newAthlete.form2_start_sec}
+                            onChange={(e) =>
+                              setNewAthlete({ ...newAthlete, form2_start_sec: e.target.value })
+                            }
+                            className="text-xs h-9 w-24 font-mono"
+                          />
+                          <span className="text-[11px] text-gray-500">
+                            Otomatis lompat ke detik ini saat Gerakan 2 aktif.
+                          </span>
+                        </div>
+                      </div>
+                    </>
                   )}
 
                   <div className="flex items-end">
@@ -2874,33 +2955,102 @@ function AdminContent() {
                               )}
                             </div>
                             {isPoomsaePrestasi && (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
-                                  F2
-                                </span>
-                                <Input
-                                  key={`${a.id}-yt2-${a.youtube_url_2 || ''}`}
-                                  defaultValue={a.youtube_url_2 || ''}
-                                  onBlur={e => {
-                                    if (e.target.value.trim() !== (a.youtube_url_2 || '')) {
-                                      handleUpdateYouTubeUrl(a.id, e.target.value, 2);
-                                    }
-                                  }}
-                                  placeholder="Link YouTube Form 2..."
-                                  className="text-[11px] h-7 w-48 font-mono border-red-200 bg-white"
-                                />
-                                {a.youtube_url_2 && (
-                                  <a
-                                    href={a.youtube_url_2}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    title="Buka Video Form 2"
-                                    className="text-red-600 hover:text-red-800 shrink-0"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                  </a>
-                                )}
-                              </div>
+                              <>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
+                                    F2
+                                  </span>
+                                  <Input
+                                    key={`${a.id}-yt2-${a.youtube_url_2 || ''}`}
+                                    defaultValue={a.youtube_url_2 || ''}
+                                    onBlur={e => {
+                                      if (e.target.value.trim() !== (a.youtube_url_2 || '')) {
+                                        handleUpdateYouTubeUrl(a.id, e.target.value, 2);
+                                      }
+                                    }}
+                                    placeholder="Link YouTube Form 2 (opsional jika 1 video)..."
+                                    className="text-[11px] h-7 w-48 font-mono border-red-200 bg-white"
+                                  />
+                                  {a.youtube_url_2 && (
+                                    <a
+                                      href={a.youtube_url_2}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="Buka Video Form 2"
+                                      className="text-red-600 hover:text-red-800 shrink-0"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                                {(() => {
+                                  const hasSavedStart =
+                                    typeof a.form2_start_seconds === 'number' &&
+                                    a.form2_start_seconds > 0;
+                                  const split = splitSecondsToMinSec(a.form2_start_seconds);
+                                  return (
+                                    <div
+                                      key={`${a.id}-g2t-${a.form2_start_seconds ?? 'none'}`}
+                                      className="flex items-center gap-1 text-[10px]"
+                                    >
+                                      <span className="text-[10px] font-bold text-slate-600 whitespace-nowrap">
+                                        Mulai G2:
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={120}
+                                        aria-label={`Menit mulai Gerakan 2 ${a.name}`}
+                                        placeholder="MM"
+                                        defaultValue={hasSavedStart ? String(split.minutes) : ''}
+                                        onBlur={(e) => {
+                                          const parent = e.currentTarget.parentElement;
+                                          const secInput = parent?.querySelector(
+                                            '[data-g2-sec="true"]'
+                                          ) as HTMLInputElement | null;
+                                          const nextSecs = combineMinSecToSeconds(
+                                            e.currentTarget.value,
+                                            secInput?.value || ''
+                                          );
+                                          handleUpdateForm2StartSeconds(a.id, nextSecs);
+                                        }}
+                                        className="w-10 h-6 rounded border border-gray-300 bg-white px-1 text-center font-mono text-[11px]"
+                                      />
+                                      <span className="font-black text-gray-500">:</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={59}
+                                        data-g2-sec="true"
+                                        aria-label={`Detik mulai Gerakan 2 ${a.name}`}
+                                        placeholder="DD"
+                                        defaultValue={
+                                          hasSavedStart
+                                            ? String(split.seconds).padStart(2, '0')
+                                            : ''
+                                        }
+                                        onBlur={(e) => {
+                                          const parent = e.currentTarget.parentElement;
+                                          const minInput = parent?.querySelector(
+                                            'input[type="number"]:not([data-g2-sec])'
+                                          ) as HTMLInputElement | null;
+                                          const nextSecs = combineMinSecToSeconds(
+                                            minInput?.value || '',
+                                            e.currentTarget.value
+                                          );
+                                          handleUpdateForm2StartSeconds(a.id, nextSecs);
+                                        }}
+                                        className="w-10 h-6 rounded border border-gray-300 bg-white px-1 text-center font-mono text-[11px]"
+                                      />
+                                      {hasSavedStart && (
+                                        <span className="text-[10px] font-mono font-bold text-emerald-700">
+                                          ({formatMinSecLabel(a.form2_start_seconds)})
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </>
                             )}
                           </div>
                         </td>
@@ -3255,17 +3405,48 @@ function AdminContent() {
                       </div>
 
                       {editingAthleteBranch === 'poomsae' && editingAthlete.level === 'prestasi' && (
-                        <div className="sm:col-span-2">
-                          <label className="block font-bold text-gray-700 mb-1">
-                            Tautan Video YouTube 2 (Poomsae Form 2 — Opsional)
-                          </label>
-                          <Input
-                            value={editingAthlete.youtube_url_2 || ''}
-                            onChange={(e) => setEditingAthlete({ ...editingAthlete, youtube_url_2: e.target.value })}
-                            placeholder="https://www.youtube.com/watch?v=..."
-                            className="text-xs h-9 font-mono"
-                          />
-                        </div>
+                        <>
+                          <div className="sm:col-span-2">
+                            <label className="block font-bold text-gray-700 mb-1">
+                              Tautan Video YouTube 2 (Poomsae Form 2 — Opsional jika 1 Video)
+                            </label>
+                            <Input
+                              value={editingAthlete.youtube_url_2 || ''}
+                              onChange={(e) => setEditingAthlete({ ...editingAthlete, youtube_url_2: e.target.value })}
+                              placeholder="https://www.youtube.com/watch?v=... (Kosongkan jika 1 video)"
+                              className="text-xs h-9 font-mono"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block font-bold text-gray-700 mb-1">
+                              Mulai Gerakan 2 di 1 Video (Menit : Detik — Opsional)
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <Input
+                                type="number"
+                                min={0}
+                                max={120}
+                                placeholder="Menit"
+                                value={editingForm2Min}
+                                onChange={(e) => setEditingForm2Min(e.target.value)}
+                                className="text-xs h-9 w-24 font-mono"
+                              />
+                              <span className="font-black text-gray-500">:</span>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={59}
+                                placeholder="Detik"
+                                value={editingForm2Sec}
+                                onChange={(e) => setEditingForm2Sec(e.target.value)}
+                                className="text-xs h-9 w-24 font-mono"
+                              />
+                              <span className="text-[11px] text-gray-500">
+                                Kosongkan jika video berlanjut otomatis tanpa loncat waktu.
+                              </span>
+                            </div>
+                          </div>
+                        </>
                       )}
 
                       <div>
@@ -4013,7 +4194,7 @@ function AdminContent() {
                       className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
                     >
                       <option value="ALL">Semua Status Drawing</option>
-                      <option value="DRAWN">Sudah Drawing (Urutan Tampil)</option>
+                      <option value="DRAWN">Sudah Drawing</option>
                       <option value="UNDRAWN">Belum Drawing</option>
                     </select>
                   </div>
@@ -4188,7 +4369,7 @@ function AdminContent() {
                                       }`}
                                     >
                                       {cls.isDirectFinal
-                                        ? `Langsung Final (${cls.athletes.length} Atlet)`
+                                        ? `Final (${cls.athletes.length} Atlet)`
                                         : `Penyisihan → Top 8 (${cls.athletes.length} Atlet)`}
                                     </Badge>
                                   </div>
@@ -4198,7 +4379,7 @@ function AdminContent() {
                                       {cls.className}
                                       {cls.isDrawn && drawnTimeLabel && (
                                         <span className="ml-2 text-[10px] font-semibold text-emerald-700">
-                                          • Urutan Tampil Resmi ({drawnTimeLabel})
+                                          • Drawing ({drawnTimeLabel})
                                         </span>
                                       )}
                                     </span>
@@ -4239,7 +4420,7 @@ function AdminContent() {
                                     >
                                       <span>
                                         {cls.isDrawn
-                                          ? 'Hasil Drawing — Urutan Tampil'
+                                          ? 'Hasil Drawing'
                                           : 'Daftar Peserta (Urutan Abjad — Belum Di-Drawing)'}
                                       </span>
                                       <span>Status / Skor</span>

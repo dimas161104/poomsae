@@ -3,9 +3,19 @@ import assert from 'node:assert/strict';
 import {
   isPrestasiTwoVideoTarget,
   getRequiredFormsCount,
+  resolveJudgeScoringMode,
+  resolveJudgeVideoConfig,
+  computeMediaMovementSummary,
   calculateMatchFinalScore,
   processCutoffAndGenerateFinals,
 } from './bracket-logic';
+import {
+  parseYouTubeTimestampSeconds,
+  splitSecondsToMinSec,
+  combineMinSecToSeconds,
+  formatMinSecLabel,
+  getYouTubeEmbedUrl,
+} from './utils';
 import type { Match, ScoreDetail, TournamentSettings } from '../types/database';
 
 const BASE_SETTINGS: TournamentSettings = {
@@ -90,6 +100,15 @@ test('Pemula / Festival defaults to 1 video unless explicit youtube_url_2 is set
       youtube_url_2: 'https://youtu.be/example2',
     }),
     true
+  );
+  // Operator activating Gerakan 2 on a 1-video Pemula match switches it to 2 forms
+  assert.equal(
+    getRequiredFormsCount({
+      level: 'pemula',
+      category_type: 'festival',
+      active_form: 2,
+    }),
+    2
   );
 });
 
@@ -187,3 +206,204 @@ test('processCutoffAndGenerateFinals creates Prestasi finals with forms_count=2'
     assert.equal(m.poomsae_2, 'Freestyle Video 2');
   }
 });
+
+test('resolveJudgeScoringMode automatically follows Operator active match (Speed Kicking vs Poomsae)', () => {
+  assert.equal(resolveJudgeScoringMode(null), 'poomsae');
+  assert.equal(
+    resolveJudgeScoringMode({ category_type: 'speed_kick', category_name: 'Speed Kicking Cadet Putra' }),
+    'speed_kick'
+  );
+  assert.equal(
+    resolveJudgeScoringMode({ category_type: 'prestasi', category_name: 'Recognized Individu Senior Putra' }),
+    'poomsae'
+  );
+  assert.equal(
+    resolveJudgeScoringMode({ category_type: 'festival', category_name: 'Pemula Pra-Cadet Putri' }),
+    'poomsae'
+  );
+  // Fallback when match.category_type is missing but liveAthlete is speed_kick
+  assert.equal(
+    resolveJudgeScoringMode(
+      { category_type: undefined, category_name: 'Pool 1' },
+      { category_type: 'speed_kick' }
+    ),
+    'speed_kick'
+  );
+  // Fallback for legacy Speed Kicking match identified via text
+  assert.equal(
+    resolveJudgeScoringMode({ category_type: '', poomsae_1: 'Speed Kicking 60 Detik' }),
+    'speed_kick'
+  );
+});
+
+test('resolveJudgeVideoConfig keeps single video playing seamlessly across Gerakan 1 & 2', () => {
+  const singleVideoAthlete = {
+    youtube_url: 'https://youtu.be/combined-2-forms',
+    youtube_url_2: '',
+  };
+
+  const form1 = resolveJudgeVideoConfig('match-1', singleVideoAthlete, 1, 2, 'poomsae');
+  const form2 = resolveJudgeVideoConfig('match-1', singleVideoAthlete, 2, 2, 'poomsae');
+
+  assert.equal(form1.videoUrl, 'https://youtu.be/combined-2-forms');
+  assert.equal(form2.videoUrl, 'https://youtu.be/combined-2-forms');
+  assert.equal(form1.isSingleVideoTwoForms, true);
+  assert.equal(form2.isSingleVideoTwoForms, true);
+  assert.equal(form1.hasSeparateSecondVideo, false);
+  // Crucial: identical iframeKey guarantees YouTube player does NOT reload when Operator switches Form 1 -> Form 2
+  assert.equal(form1.iframeKey, form2.iframeKey);
+
+  // Different match MUST produce a different iframeKey
+  const nextMatch = resolveJudgeVideoConfig('match-2', singleVideoAthlete, 1, 2, 'poomsae');
+  assert.notEqual(form1.iframeKey, nextMatch.iframeKey);
+
+  // Identical url1 & url2 should also be treated as single-video 2-forms
+  const duplicateUrlAthlete = {
+    youtube_url: 'https://youtu.be/same-link',
+    youtube_url_2: 'https://youtu.be/same-link',
+  };
+  const dup1 = resolveJudgeVideoConfig('match-3', duplicateUrlAthlete, 1, 2, 'poomsae');
+  const dup2 = resolveJudgeVideoConfig('match-3', duplicateUrlAthlete, 2, 2, 'poomsae');
+  assert.equal(dup1.isSingleVideoTwoForms, true);
+  assert.equal(dup1.iframeKey, dup2.iframeKey);
+});
+
+test('resolveJudgeVideoConfig switches video and iframeKey when athlete has 2 separate videos', () => {
+  const twoVideoAthlete = {
+    youtube_url: 'https://youtu.be/video-form-1',
+    youtube_url_2: 'https://youtu.be/video-form-2',
+  };
+
+  const form1 = resolveJudgeVideoConfig('match-10', twoVideoAthlete, 1, 2, 'poomsae');
+  const form2 = resolveJudgeVideoConfig('match-10', twoVideoAthlete, 2, 2, 'poomsae');
+
+  assert.equal(form1.videoUrl, 'https://youtu.be/video-form-1');
+  assert.equal(form2.videoUrl, 'https://youtu.be/video-form-2');
+  assert.equal(form1.isSingleVideoTwoForms, false);
+  assert.equal(form1.hasSeparateSecondVideo, true);
+  assert.notEqual(form1.iframeKey, form2.iframeKey);
+});
+
+test('computeMediaMovementSummary keeps Gerakan 1 score visible during Gerakan 2 and reveals all 3 scores when done', () => {
+  const baseMatch: Match = {
+    id: 'm-media-2g',
+    match_number: 105,
+    arena_code: 'A',
+    athlete_id: 'ath-1',
+    category_name: 'Recognized Individu Cadet Putra',
+    category_type: 'prestasi',
+    level: 'prestasi',
+    participation_type: 'individu',
+    round: 'final',
+    forms_count: 2,
+    poomsae_1: 'Koryo',
+    poomsae_2: 'Taegeuk 8 Jang',
+    active_form: 1,
+    status: 'aktif',
+    is_current: true,
+    operator_notes: null,
+    final_score: null,
+    scores: {
+      form1_scores: {
+        J1: makeScore('J1', 3.4, 1.5, 1.5, 1.4), // 7.8
+        J2: makeScore('J2', 3.5, 1.5, 1.5, 1.5), // 8.0
+        J3: makeScore('J3', 3.6, 1.6, 1.5, 1.5), // 8.2
+      },
+      form2_scores: {},
+    },
+    started_at: null,
+    completed_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  // Stage 1: Gerakan 1 complete -> shows 8.000
+  const stage1 = computeMediaMovementSummary(baseMatch, BASE_SETTINGS, ['J1', 'J2', 'J3'], 1, true, false);
+  assert.equal(stage1.form1Score, 8.0);
+  assert.equal(stage1.form2Score, null);
+  assert.equal(stage1.finalScore, null);
+  assert.equal(stage1.mainScoreDisplay, '8.000');
+
+  // Stage 2: Operator switches to Gerakan 2 while only 1 judge submitted Gerakan 2 -> Gerakan 1 score (8.0) is STILL retained!
+  const f1Scores = baseMatch.scores!.form1_scores;
+  const matchG2Pending: Match = {
+    ...baseMatch,
+    active_form: 2,
+    scores: {
+      form1_scores: f1Scores,
+      form2_scores: {
+        J1: makeScore('J1', 3.6, 1.6, 1.6, 1.6), // 8.4
+      },
+    },
+  };
+  const stage2 = computeMediaMovementSummary(matchG2Pending, BASE_SETTINGS, ['J1', 'J2', 'J3'], 2, true, false);
+  assert.equal(stage2.form1Score, 8.0);
+  assert.equal(stage2.form2Score, null);
+  assert.equal(stage2.finalScore, null);
+  assert.equal(stage2.form2SubmittedCount, 1);
+  assert.equal(stage2.isMainScoreReady, false);
+
+  // Stage 3: All 3 judges submit Gerakan 2 -> Gerakan 1 = 8.000, Gerakan 2 = 8.600, Final = 8.300
+  const matchG2Done: Match = {
+    ...matchG2Pending,
+    scores: {
+      form1_scores: f1Scores,
+      form2_scores: {
+        J1: makeScore('J1', 3.6, 1.6, 1.6, 1.6), // 8.4
+        J2: makeScore('J2', 3.7, 1.7, 1.6, 1.6), // 8.6
+        J3: makeScore('J3', 3.8, 1.7, 1.7, 1.6), // 8.8
+      },
+    },
+  };
+  const stage3 = computeMediaMovementSummary(matchG2Done, BASE_SETTINGS, ['J1', 'J2', 'J3'], 2, true, false);
+  assert.equal(stage3.form1Score, 8.0);
+  assert.equal(stage3.form2Score, 8.6);
+  assert.equal(stage3.finalScore, 8.3);
+  assert.equal(stage3.mainScoreDisplay, '8.300');
+  assert.equal(stage3.isMainScoreReady, true);
+});
+
+test('YouTube timestamp helpers parse, convert MM:SS, and build embed URL with start seconds', () => {
+  assert.equal(parseYouTubeTimestampSeconds('https://youtu.be/dQw4w9WgXcQ?t=1m25s'), 85);
+  assert.equal(parseYouTubeTimestampSeconds('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90'), 90);
+  assert.equal(parseYouTubeTimestampSeconds('https://www.youtube.com/watch?v=dQw4w9WgXcQ?start=45s'), 45);
+  assert.equal(parseYouTubeTimestampSeconds('https://youtu.be/dQw4w9WgXcQ'), null);
+
+  assert.deepEqual(splitSecondsToMinSec(85), { minutes: 1, seconds: 25 });
+  assert.equal(combineMinSecToSeconds('1', '25'), 85);
+  assert.equal(combineMinSecToSeconds('0', '0'), null);
+  assert.equal(formatMinSecLabel(85), '01:25');
+  assert.equal(formatMinSecLabel(null), null);
+
+  assert.equal(
+    getYouTubeEmbedUrl('https://youtu.be/dQw4w9WgXcQ', 85),
+    'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&enablejsapi=1&rel=0&start=85'
+  );
+  assert.equal(
+    getYouTubeEmbedUrl('https://youtu.be/dQw4w9WgXcQ', null),
+    'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&enablejsapi=1&rel=0'
+  );
+});
+
+test('resolveJudgeVideoConfig seeks single video at form2_start_seconds when configured on Gerakan 2', () => {
+  const singleVideoTimed = {
+    youtube_url: 'https://youtu.be/dQw4w9WgXcQ',
+    youtube_url_2: '',
+    form2_start_seconds: 85,
+  };
+
+  const f1 = resolveJudgeVideoConfig('match-timed', singleVideoTimed, 1, 2, 'poomsae');
+  const f2 = resolveJudgeVideoConfig('match-timed', singleVideoTimed, 2, 2, 'poomsae');
+
+  assert.equal(f1.isSingleVideoTwoForms, true);
+  assert.equal(f1.startSeconds, null);
+  assert.equal(f2.isSingleVideoTwoForms, true);
+  assert.equal(f2.startSeconds, 85);
+  // Because a jump timestamp is configured, Gerakan 2 MUST trigger a fresh iframe seek at start=85
+  assert.notEqual(f1.iframeKey, f2.iframeKey);
+  assert.equal(
+    getYouTubeEmbedUrl(f2.videoUrl, f2.startSeconds),
+    'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&enablejsapi=1&rel=0&start=85'
+  );
+});
+

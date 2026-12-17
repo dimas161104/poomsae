@@ -482,6 +482,14 @@ function toAthletePayload(a: Athlete, isCreate: boolean): Record<string, unknown
     : a.level === 'pemula' || a.category_type === 'festival'
       ? 'pemula'
       : 'prestasi';
+  const rawForm2Start =
+    !isSpeedKick &&
+    typeof a.form2_start_seconds === 'number' &&
+    Number.isFinite(a.form2_start_seconds) &&
+    a.form2_start_seconds > 0
+      ? Math.max(0, Math.min(7200, Math.round(a.form2_start_seconds)))
+      : null;
+
   const base: Record<string, unknown> = {
     name: (a.name || 'Atlet').slice(0, 120),
     athlete2_name: isSpeedKick ? null : clampString(a.athlete2_name, 120),
@@ -498,6 +506,7 @@ function toAthletePayload(a: Athlete, isCreate: boolean): Record<string, unknown
     dan_level: clampString(a.dan_level, 64),
     youtube_url: clampString(a.youtube_url, 300),
     youtube_url_2: isSpeedKick ? null : clampString(a.youtube_url_2, 300),
+    form2_start_seconds: rawForm2Start,
     verification_status: a.verification_status,
     verification_notes: clampString(a.verification_notes, 300),
     updated_at: (a.updated_at || new Date().toISOString()).slice(0, 64),

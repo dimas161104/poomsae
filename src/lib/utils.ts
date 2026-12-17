@@ -66,19 +66,107 @@ export function calculatePoomsaeFinalScore(
   };
 }
 
-export function getYouTubeEmbedUrl(url: string | null | undefined): string | null {
+export function parseYouTubeTimestampSeconds(url: string | null | undefined): number | null {
   if (!url) return null;
-  
-  // Standard full youtube.com url or youtu.be url
-  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
+  const match = url.match(/[?&#](?:t|start)=([^&#]+)/i);
+  if (!match || !match[1]) return null;
+  const raw = decodeURIComponent(match[1]).trim().toLowerCase();
+  if (!raw) return null;
+
+  // Plain integer seconds, optionally with trailing 's' (e.g. "85" or "85s")
+  if (/^\d+s?$/.test(raw)) {
+    const secs = parseInt(raw.replace(/s$/, ''), 10);
+    return secs > 0 ? Math.min(7200, secs) : null;
+  }
+
+  // Compound YouTube duration (e.g. "1h2m30s", "1m25s", "2m")
+  const hmsMatch = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/);
+  if (hmsMatch && (hmsMatch[1] || hmsMatch[2] || hmsMatch[3])) {
+    const hours = parseInt(hmsMatch[1] || '0', 10);
+    const mins = parseInt(hmsMatch[2] || '0', 10);
+    const secs = parseInt(hmsMatch[3] || '0', 10);
+    const total = hours * 3600 + mins * 60 + secs;
+    return total > 0 ? Math.min(7200, total) : null;
+  }
+
+  // MM:SS or HH:MM:SS format
+  const colonParts = raw.split(':');
+  if (colonParts.length >= 2 && colonParts.length <= 3 && colonParts.every((p) => /^\d+$/.test(p))) {
+    const nums = colonParts.map((p) => parseInt(p, 10));
+    const total =
+      nums.length === 3 ? nums[0] * 3600 + nums[1] * 60 + nums[2] : nums[0] * 60 + nums[1];
+    return total > 0 ? Math.min(7200, total) : null;
+  }
+
+  return null;
+}
+
+export function splitSecondsToMinSec(totalSeconds: number | null | undefined): {
+  minutes: number;
+  seconds: number;
+} {
+  if (typeof totalSeconds !== 'number' || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return { minutes: 0, seconds: 0 };
+  }
+  const clamped = Math.max(0, Math.min(7200, Math.round(totalSeconds)));
+  return {
+    minutes: Math.floor(clamped / 60),
+    seconds: clamped % 60,
+  };
+}
+
+export function combineMinSecToSeconds(
+  minutesInput: string | number | null | undefined,
+  secondsInput: string | number | null | undefined
+): number | null {
+  const rawMin = typeof minutesInput === 'string' ? minutesInput.trim() : minutesInput;
+  const rawSec = typeof secondsInput === 'string' ? secondsInput.trim() : secondsInput;
+  const minVal = rawMin === '' || rawMin === null || rawMin === undefined ? 0 : Number(rawMin);
+  const secVal = rawSec === '' || rawSec === null || rawSec === undefined ? 0 : Number(rawSec);
+  if (!Number.isFinite(minVal) || !Number.isFinite(secVal)) return null;
+  const safeMin = Math.max(0, Math.floor(minVal));
+  const safeSec = Math.max(0, Math.floor(secVal));
+  const total = safeMin * 60 + safeSec;
+  if (total <= 0) return null;
+  return Math.min(7200, total);
+}
+
+export function formatMinSecLabel(totalSeconds: number | null | undefined): string | null {
+  if (typeof totalSeconds !== 'number' || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return null;
+  }
+  const { minutes, seconds } = splitSecondsToMinSec(totalSeconds);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function getYouTubeEmbedUrl(
+  url: string | null | undefined,
+  overrideStartSeconds?: number | null
+): string | null {
+  if (!url) return null;
+
+  const explicitStart =
+    typeof overrideStartSeconds === 'number' &&
+    Number.isFinite(overrideStartSeconds) &&
+    overrideStartSeconds > 0
+      ? Math.min(7200, Math.round(overrideStartSeconds))
+      : null;
+  const startSeconds = explicitStart ?? parseYouTubeTimestampSeconds(url);
+  const startParam = startSeconds ? `&start=${startSeconds}` : '';
+
+  // Support standard youtube.com, youtu.be, shorts, live, and embed URLs
+  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|shorts\/|live\/|watch\?v=|&v=)([^#&?]*).*/;
   const match = url.match(regExp);
 
   if (match && match[2].length === 11) {
-    return `https://www.youtube.com/embed/${match[2]}?autoplay=1&enablejsapi=1&rel=0`;
+    return `https://www.youtube.com/embed/${match[2]}?autoplay=1&enablejsapi=1&rel=0${startParam}`;
   }
 
-  // If it's already an embed url
+  // If it's already an embed url without 11-char match fallback
   if (url.includes('youtube.com/embed/')) {
+    if (startSeconds && !/[?&]start=/.test(url)) {
+      return `${url}${url.includes('?') ? '&' : '?'}start=${startSeconds}`;
+    }
     return url;
   }
 

@@ -110,6 +110,7 @@ export interface Athlete {
   dan_level: string | null;
   youtube_url: string | null;
   youtube_url_2?: string | null;
+  form2_start_seconds?: number | null;
   verification_status: VerificationStatus;
   verification_notes: string | null;
   created_at: string;

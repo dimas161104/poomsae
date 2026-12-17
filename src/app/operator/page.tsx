@@ -5,17 +5,15 @@ import {
   Play,
   CheckCircle,
   SkipForward,
-  Award,
   Users,
   Database,
   Trophy,
   Search,
   Filter,
-  Calendar,
   Zap,
   UserCheck,
-  ListChecks,
   Radio,
+  Clock,
 } from 'lucide-react';
 import { AdminLayout } from '@/components/shared/admin-layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -26,8 +24,6 @@ import { Athlete, BracketDrawing, Match, TournamentSettings } from '@/types/data
 import { dbService } from '@/lib/db-service';
 import { getRoleSession } from '@/lib/session';
 import {
-  processCutoffAndGenerateFinals,
-  processCutoffByPrestasiClass,
   groupPrestasiAthletes,
   groupPemulaByClass,
   groupSpeedKickAthletes,
@@ -37,13 +33,94 @@ import {
   evaluatePrestasiClassProgress,
   getRequiredFormsCount,
   isPrestasiTwoVideoTarget,
-  type PrestasiBracketClass,
-  type SpeedKickPoolGroup,
+  resolveJudgeVideoConfig,
 } from '@/lib/bracket-logic';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
-import { formatScore, getActiveArenaCodes, type ArenaCode } from '@/lib/utils';
+import {
+  formatScore,
+  formatMinSecLabel,
+  splitSecondsToMinSec,
+  combineMinSecToSeconds,
+  getActiveArenaCodes,
+  type ArenaCode,
+} from '@/lib/utils';
 
 type BracketSubTab = 'prestasi' | 'pemula' | 'speed_kick' | 'atlet';
+
+function Form2StartTimeEditor({
+  initialSeconds,
+  onSave,
+}: {
+  initialSeconds?: number | null;
+  onSave: (seconds: number | null) => void;
+}) {
+  const { minutes, seconds } = splitSecondsToMinSec(initialSeconds);
+  const hasSaved = typeof initialSeconds === 'number' && initialSeconds > 0;
+  const [minText, setMinText] = useState<string>(hasSaved ? String(minutes) : '');
+  const [secText, setSecText] = useState<string>(
+    hasSaved ? String(seconds).padStart(2, '0') : ''
+  );
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave(combineMinSecToSeconds(minText, secText));
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="flex items-center gap-1 bg-slate-100 px-2 py-1 rounded-xl border border-slate-200"
+      title="Atur menit & detik mulai Gerakan 2 untuk atlet 1 video (kosongkan jika video berlanjut otomatis)"
+    >
+      <Clock className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+      <span className="text-[10px] font-bold text-slate-600 whitespace-nowrap">Mulai G2:</span>
+      <input
+        type="number"
+        min={0}
+        max={120}
+        inputMode="numeric"
+        aria-label="Menit mulai Gerakan 2"
+        placeholder="MM"
+        value={minText}
+        onChange={(e) => setMinText(e.target.value)}
+        className="w-11 h-6 rounded-md border border-slate-300 bg-white px-1 text-center text-[11px] font-mono font-bold text-slate-900"
+      />
+      <span className="text-xs font-black text-slate-500">:</span>
+      <input
+        type="number"
+        min={0}
+        max={59}
+        inputMode="numeric"
+        aria-label="Detik mulai Gerakan 2"
+        placeholder="DD"
+        value={secText}
+        onChange={(e) => setSecText(e.target.value)}
+        className="w-11 h-6 rounded-md border border-slate-300 bg-white px-1 text-center text-[11px] font-mono font-bold text-slate-900"
+      />
+      <button
+        type="submit"
+        className="h-6 px-2 rounded-md bg-slate-900 hover:bg-[#C8102E] text-white text-[10px] font-black cursor-pointer transition-colors"
+      >
+        Set
+      </button>
+      {hasSaved && (
+        <button
+          type="button"
+          onClick={() => {
+            setMinText('');
+            setSecText('');
+            onSave(null);
+          }}
+          className="h-6 px-1.5 rounded-md bg-white border border-slate-300 hover:bg-red-50 text-slate-600 hover:text-red-700 text-[10px] font-black cursor-pointer"
+          title="Hapus waktu mulai Gerakan 2"
+          aria-label="Hapus waktu mulai Gerakan 2"
+        >
+          ×
+        </button>
+      )}
+    </form>
+  );
+}
 
 function cleanIdPart(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'item';
@@ -207,6 +284,7 @@ export default function OperatorPage() {
       context?.round || (ath.level === 'pemula' || ath.category_type === 'speed_kick' ? 'final' : 'penyisihan');
     const isTwo = isPrestasiTwoVideoTarget(ath);
     const targetForm: 1 | 2 = isTwo && context?.activeForm === 2 ? 2 : 1;
+    const formTag = isTwo ? ` • Gerakan ${targetForm}` : '';
 
     const existingMatch = matches.find(
       (m) =>
@@ -219,7 +297,7 @@ export default function OperatorPage() {
     if (existingMatch) {
       dbService.setActiveMatch(existingMatch.id, selectedArena, targetForm);
       setAlertMsg(
-        `Atlet "${ath.name}" (Partai #${existingMatch.match_number}${isTwo ? ` • Video ${targetForm}` : ''}) otomatis tampil & dinilai di Console Wasit Lapangan ${selectedArena}.`
+        `Atlet "${ath.name}" (Partai #${existingMatch.match_number}${formTag}) otomatis tampil & dinilai di Console Wasit Lapangan ${selectedArena}.`
       );
       return;
     }
@@ -237,174 +315,8 @@ export default function OperatorPage() {
     dbService.addMatches([newMatch]);
     dbService.setActiveMatch(newMatch.id, selectedArena, targetForm);
     setAlertMsg(
-      `Atlet "${ath.name}" (Partai #${nextNum}${isTwo ? ` • Video ${targetForm}` : ''}) otomatis tampil beserta videonya di Console Penilaian Wasit Lapangan ${selectedArena}.`
+      `Atlet "${ath.name}" (Partai #${nextNum}${formTag}) otomatis tampil beserta videonya di Console Penilaian Wasit Lapangan ${selectedArena}.`
     );
-  };
-
-  // Add a single athlete to selectedArena queue without changing current active match
-  const handleQueueSingleAthlete = (ath: Athlete) => {
-    const existingPending = matches.find(
-      (m) => m.athlete_id === ath.id && m.status !== 'selesai' && m.status !== 'dibatalkan'
-    );
-    if (existingPending) {
-      setAlertMsg(
-        `Atlet "${ath.name}" sudah ada di antrean Partai #${existingPending.match_number} Lapangan ${selectedArena}.`
-      );
-      return;
-    }
-    const nextNum = getNextMatchNumber(selectedArena) + 1;
-    const round: 'penyisihan' | 'final' =
-      ath.level === 'pemula' || ath.category_type === 'speed_kick' ? 'final' : 'penyisihan';
-    const newMatch = buildMatchForAthlete(ath, selectedArena, nextNum, {
-      round,
-      notes: `Dimasukkan ke Antrean Lapangan ${selectedArena}`,
-    });
-    dbService.addMatches([newMatch]);
-    setAlertMsg(`Atlet "${ath.name}" ditambahkan ke antrean Partai #${nextNum} Lapangan ${selectedArena}.`);
-  };
-
-  // Execute a Prestasi Bracket Class onto selectedArena (strictly honoring Urutan Tampil from Admin drawing)
-  const handleExecutePrestasiClass = (cls: PrestasiBracketClass, activateFirst: boolean) => {
-    const classLabel = cls.className.slice(0, 120);
-    const existingByAthlete = new Map<string, Match>();
-    matches
-      .filter((m) => m.level === 'prestasi' && m.round === cls.initialRound && m.group_name === classLabel)
-      .forEach((m) => existingByAthlete.set(m.athlete_id, m));
-
-    let nextNum = getNextMatchNumber(selectedArena);
-    const newMatches: Match[] = [];
-
-    cls.athletes.forEach((ath, idx) => {
-      if (existingByAthlete.has(ath.id)) return;
-      nextNum++;
-      const notePrefix = cls.isDrawn ? `Urutan Tampil #${idx + 1} • ` : '';
-      newMatches.push(
-        buildMatchForAthlete(ath, selectedArena, nextNum, {
-          round: cls.initialRound,
-          groupName: classLabel,
-          notes: `${notePrefix}Bagan Prestasi: ${cls.className}`,
-          indexOffset: idx,
-        })
-      );
-    });
-
-    if (newMatches.length > 0) {
-      dbService.addMatches(newMatches);
-    }
-
-    const firstTarget =
-      newMatches[0] ||
-      cls.athletes
-        .map((a) => existingByAthlete.get(a.id))
-        .find((m) => m && m.status !== 'selesai' && m.status !== 'dibatalkan');
-
-    if (activateFirst && firstTarget) {
-      dbService.setActiveMatch(firstTarget.id, selectedArena);
-      setAlertMsg(
-        `Bagan "${cls.className}" dieksekusi di Lapangan ${selectedArena}${cls.isDrawn ? ' sesuai Urutan Tampil hasil drawing' : ''}. Atlet #1 "${firstTarget.athlete?.name}" otomatis tampil di Console Wasit!`
-      );
-    } else if (newMatches.length > 0) {
-      setAlertMsg(
-        `Bagan "${cls.className}" (${newMatches.length} atlet) berhasil dimasukkan ke antrean Lapangan ${selectedArena}${cls.isDrawn ? ' sesuai Urutan Tampil' : ''}.`
-      );
-    } else {
-      setAlertMsg(`Seluruh atlet pada bagan "${cls.className}" sudah terjadwal di Lapangan ${selectedArena}.`);
-    }
-  };
-
-  // Execute a Pemula Pool of 3 onto selectedArena
-  const handleExecutePemulaPool = (
-    pool: { groupName: string; athletes: Athlete[] },
-    activateFirst: boolean
-  ) => {
-    const groupLabel = pool.groupName.slice(0, 120);
-    const existingByAthlete = new Map<string, Match>();
-    matches
-      .filter((m) => m.group_name === groupLabel)
-      .forEach((m) => existingByAthlete.set(m.athlete_id, m));
-
-    let nextNum = getNextMatchNumber(selectedArena);
-    const newMatches: Match[] = [];
-
-    pool.athletes.forEach((ath, idx) => {
-      if (existingByAthlete.has(ath.id)) return;
-      nextNum++;
-      newMatches.push(
-        buildMatchForAthlete(ath, selectedArena, nextNum, {
-          round: 'final',
-          groupName: groupLabel,
-          notes: `${pool.groupName} - Perebutan Medali`,
-          indexOffset: idx,
-        })
-      );
-    });
-
-    if (newMatches.length > 0) {
-      dbService.addMatches(newMatches);
-    }
-
-    const firstTarget =
-      newMatches[0] ||
-      pool.athletes
-        .map((a) => existingByAthlete.get(a.id))
-        .find((m) => m && m.status !== 'selesai' && m.status !== 'dibatalkan');
-
-    if (activateFirst && firstTarget) {
-      dbService.setActiveMatch(firstTarget.id, selectedArena);
-      setAlertMsg(
-        `Pool "${pool.groupName}" dieksekusi di Lapangan ${selectedArena}. Atlet "${firstTarget.athlete?.name}" otomatis tampil di Console Wasit!`
-      );
-    } else if (newMatches.length > 0) {
-      setAlertMsg(`Pool "${pool.groupName}" (${newMatches.length} atlet) ditambahkan ke Lapangan ${selectedArena}.`);
-    } else {
-      setAlertMsg(`Seluruh atlet pada "${pool.groupName}" sudah ada di Lapangan ${selectedArena}.`);
-    }
-  };
-
-  // Execute a Speed Kicking Pool onto selectedArena
-  const handleExecuteSpeedKickPool = (pool: SpeedKickPoolGroup, activateFirst: boolean) => {
-    const groupLabel = pool.groupName.slice(0, 120);
-    const existingByAthlete = new Map<string, Match>();
-    matches
-      .filter((m) => m.category_type === 'speed_kick' && m.group_name === groupLabel)
-      .forEach((m) => existingByAthlete.set(m.athlete_id, m));
-
-    let nextNum = getNextMatchNumber(selectedArena);
-    const newMatches: Match[] = [];
-
-    pool.athletes.forEach((ath, idx) => {
-      if (existingByAthlete.has(ath.id)) return;
-      nextNum++;
-      newMatches.push(
-        buildMatchForAthlete(ath, selectedArena, nextNum, {
-          round: 'final',
-          groupName: groupLabel,
-          notes: `${pool.groupName} - Perebutan Medali`,
-          indexOffset: idx,
-        })
-      );
-    });
-
-    if (newMatches.length > 0) {
-      dbService.addMatches(newMatches);
-    }
-
-    const firstTarget =
-      newMatches[0] ||
-      pool.athletes
-        .map((a) => existingByAthlete.get(a.id))
-        .find((m) => m && m.status !== 'selesai' && m.status !== 'dibatalkan');
-
-    if (activateFirst && firstTarget) {
-      dbService.setActiveMatch(firstTarget.id, selectedArena);
-      setAlertMsg(
-        `Pool "${pool.groupName}" dieksekusi di Lapangan ${selectedArena}. Atlet "${firstTarget.athlete?.name}" otomatis tampil di Console Wasit!`
-      );
-    } else if (newMatches.length > 0) {
-      setAlertMsg(`Pool "${pool.groupName}" (${newMatches.length} atlet) ditambahkan ke Lapangan ${selectedArena}.`);
-    } else {
-      setAlertMsg(`Seluruh atlet pada "${pool.groupName}" sudah ada di Lapangan ${selectedArena}.`);
-    }
   };
 
   // Mark current match finished and advance to next waiting match
@@ -435,51 +347,6 @@ export default function OperatorPage() {
     dbService.clearActiveMatch(selectedArena);
     setAlertMsg(
       `Console Wasit & Layar Media Lapangan ${selectedArena} dikembalikan ke tampilan awal (Menunggu Partai).`
-    );
-  };
-
-  // Trigger 8 besar final bracket generation per Prestasi class in selectedArena
-  const handleGenerateFinalBracket = () => {
-    const arenaMatches = dbService.getMatches(selectedArena);
-    const maxNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), 200);
-    const result = processCutoffByPrestasiClass(arenaMatches, settings, maxNum);
-
-    if (result.advancedMatches.length === 0) {
-      setAlertMsg('Belum ada partai penyisihan Prestasi dengan skor selesai di lapangan ini untuk menghasilkan 8 besar.');
-      return;
-    }
-
-    dbService.addMatches(result.advancedMatches);
-    setAlertMsg(
-      `Cut-Off Selesai (${result.processedClasses.length} kelas bagan)! Berhasil menetapkan ${result.advancedMatches.length} atlet ke Babak Final Lapangan ${selectedArena} dengan urutan nilai terkecil ke terbesar.`
-    );
-  };
-
-  // Trigger 8 besar Cut-Off for a specific Prestasi class
-  const handleRunCutoffForClass = (cls: PrestasiBracketClass) => {
-    const classAthleteIds = new Set(cls.athletes.map((a) => a.id));
-    const classPrelimMatches = allMatches.filter(
-      (m) =>
-        classAthleteIds.has(m.athlete_id) &&
-        m.level === 'prestasi' &&
-        m.round === 'penyisihan' &&
-        m.status === 'selesai' &&
-        (m.final_score ?? 0) > 0
-    );
-    if (classPrelimMatches.length === 0) {
-      setAlertMsg(`Belum ada partai penyisihan selesai untuk kelas "${cls.className}".`);
-      return;
-    }
-    const maxNum = getNextMatchNumber(selectedArena);
-    const result = processCutoffAndGenerateFinals(classPrelimMatches, settings, maxNum);
-    const tagged = result.advancedMatches.map((fm) => ({
-      ...fm,
-      arena_code: selectedArena,
-      group_name: cls.className.slice(0, 120),
-    }));
-    dbService.addMatches(tagged);
-    setAlertMsg(
-      `Cut-Off kelas "${cls.className}" selesai! ${tagged.length} atlet masuk Final di Lapangan ${selectedArena}.`
     );
   };
 
@@ -543,8 +410,20 @@ export default function OperatorPage() {
   const requiredJudgeCount = settings.judges_per_session || 3;
   const judgesPositions = Array.from({ length: requiredJudgeCount }, (_, i) => `J${i + 1}`);
   const isCurrentSpeedKick = currentMatch?.category_type === 'speed_kick';
-  const isCurrentTwoVideos = isMatchTwoVideos(currentMatch);
-  const currentActiveForm: 1 | 2 = isCurrentTwoVideos && currentMatch?.active_form === 2 ? 2 : 1;
+  const currentLiveAthlete = currentMatch
+    ? athletes.find((a) => a.id === currentMatch.athlete_id) || currentMatch.athlete
+    : undefined;
+  const isCurrentTwoVideos = isMatchTwoVideos(currentMatch) || isPrestasiTwoVideoTarget(currentMatch, currentLiveAthlete);
+  const currentVideoConfig = resolveJudgeVideoConfig(
+    currentMatch?.id,
+    currentLiveAthlete,
+    1,
+    2,
+    isCurrentSpeedKick ? 'speed_kick' : 'poomsae'
+  );
+  const isCurrentSingleVideoTwoForms =
+    !isCurrentSpeedKick && currentVideoConfig.isSingleVideoTwoForms;
+  const currentActiveForm: 1 | 2 = !isCurrentSpeedKick && currentMatch?.active_form === 2 ? 2 : 1;
   const submittedJudgesCount = currentMatch
     ? judgesPositions.filter((pos) =>
         isCurrentSpeedKick
@@ -618,16 +497,6 @@ export default function OperatorPage() {
                 );
               })}
             </div>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleGenerateFinalBracket}
-              className="text-xs font-bold border-amber-300 text-amber-800 hover:bg-amber-50"
-            >
-              <Award className="h-4 w-4 text-amber-600 mr-1" /> Cut-Off 8 Besar Lapangan {selectedArena}
-            </Button>
           </div>
 
           {/* Compact Active Athlete Broadcast Bar (Sent to Judge Console) */}
@@ -652,43 +521,70 @@ export default function OperatorPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {!isCurrentSpeedKick && isCurrentTwoVideos && (
-                    <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl border border-gray-200">
-                      <span className="text-[10px] font-bold text-gray-500 uppercase pl-1.5 hidden sm:inline">
-                        Video Wasit:
-                      </span>
-                      {([1, 2] as const).map((fNum) => {
-                        const videoCount = fNum === 1 ? f1SubmittedCurrent : f2SubmittedCurrent;
-                        return (
-                          <button
-                            key={fNum}
-                            type="button"
-                            onClick={() => {
-                              dbService.setActiveForm(currentMatch.id, fNum);
-                              setAlertMsg(
-                                `Video ${fNum} (${fNum === 1 ? currentMatch.poomsae_1 : currentMatch.poomsae_2 || 'Form 2'}) ditampilkan di Console Wasit & Media Lapangan ${selectedArena}.`
-                              );
-                            }}
-                            className={`px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all inline-flex items-center gap-1.5 ${
-                              currentActiveForm === fNum
-                                ? 'bg-[#C8102E] text-white shadow-xs'
-                                : 'text-gray-700 hover:bg-white'
-                            }`}
-                          >
-                            <span>Video {fNum}</span>
-                            <span
-                              className={`text-[10px] px-1 py-0.2 rounded ${
+                  {!isCurrentSpeedKick && (
+                    <>
+                      <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl border border-gray-200">
+                        <span className="text-[10px] font-bold text-gray-500 uppercase pl-1.5 hidden sm:inline">
+                          {isCurrentSingleVideoTwoForms ? '1 Video:' : isCurrentTwoVideos ? '2 Video:' : 'Gerakan:'}
+                        </span>
+                        {([1, 2] as const).map((fNum) => {
+                          const videoCount = fNum === 1 ? f1SubmittedCurrent : f2SubmittedCurrent;
+                          const g2TimeLabel =
+                            fNum === 2 ? formatMinSecLabel(currentLiveAthlete?.form2_start_seconds) : null;
+                          return (
+                            <button
+                              key={fNum}
+                              type="button"
+                              onClick={() => {
+                                dbService.setActiveForm(currentMatch.id, fNum);
+                                setAlertMsg(
+                                  `Gerakan ${fNum} (${fNum === 1 ? currentMatch.poomsae_1 : currentMatch.poomsae_2 || 'Gerakan 2'})${g2TimeLabel ? ` mulai ${g2TimeLabel}` : ''} diaktifkan di Console Wasit & Media Lapangan ${selectedArena}.`
+                                );
+                              }}
+                              className={`px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all inline-flex items-center gap-1.5 ${
                                 currentActiveForm === fNum
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-gray-200 text-gray-700'
+                                  ? 'bg-[#C8102E] text-white shadow-xs'
+                                  : 'text-gray-700 hover:bg-white'
                               }`}
                             >
-                              {videoCount}/{requiredJudgeCount}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <span>
+                                Gerakan {fNum}
+                                {g2TimeLabel ? ` • ${g2TimeLabel}` : ''}
+                              </span>
+                              <span
+                                className={`text-[10px] px-1 py-0.2 rounded ${
+                                  currentActiveForm === fNum
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-gray-200 text-gray-700'
+                                }`}
+                              >
+                                {videoCount}/{requiredJudgeCount}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {currentLiveAthlete && (
+                        <Form2StartTimeEditor
+                          key={`${currentLiveAthlete.id}-${currentLiveAthlete.form2_start_seconds ?? 'none'}`}
+                          initialSeconds={currentLiveAthlete.form2_start_seconds}
+                          onSave={(secs) => {
+                            const updated: Athlete = {
+                              ...currentLiveAthlete,
+                              form2_start_seconds: secs,
+                            };
+                            void dbService.updateAthlete(updated);
+                            const label = formatMinSecLabel(secs);
+                            setAlertMsg(
+                              label
+                                ? `Waktu mulai Gerakan 2 untuk "${currentLiveAthlete.name}" diset ke ${label}. Video otomatis mulai di ${label} saat Gerakan 2 aktif.`
+                                : `Waktu mulai Gerakan 2 untuk "${currentLiveAthlete.name}" dikosongkan (video berlanjut otomatis).`
+                            );
+                          }}
+                        />
+                      )}
+                    </>
                   )}
 
                   <Button
@@ -802,7 +698,7 @@ export default function OperatorPage() {
                     Bagan Prestasi Poomsae (Gender • Kelompok Umur) — Lapangan {selectedArena}
                   </CardTitle>
                   <CardDescription className="text-xs mt-0.5">
-                    Urutan tampil mengikuti hasil <strong>Drawing resmi dari Admin</strong>. Klik <strong>Eksekusi &amp; Tampilkan</strong> atau pilih atlet untuk mengirim ke Console Wasit Lapangan {selectedArena}.
+                    Urutan tampil mengikuti hasil <strong>Drawing resmi dari Admin</strong>. Pilih <strong>Gerakan 1</strong> atau <strong>Gerakan 2</strong> pada atlet untuk mengirim ke Console Wasit Lapangan {selectedArena}.
                   </CardDescription>
                 </CardHeader>
 
@@ -942,14 +838,6 @@ export default function OperatorPage() {
                                   m.group_name === classLabel &&
                                   classAthleteIds.has(m.athlete_id)
                               ).length;
-                              const completedPrelims = allMatches.filter(
-                                (m) =>
-                                  classAthleteIds.has(m.athlete_id) &&
-                                  m.level === 'prestasi' &&
-                                  m.round === 'penyisihan' &&
-                                  m.status === 'selesai' &&
-                                  (m.final_score ?? 0) > 0
-                              ).length;
                               const classProgress = evaluatePrestasiClassProgress(cls, allMatches, settings);
 
                               return (
@@ -985,16 +873,14 @@ export default function OperatorPage() {
                                         <Badge className="bg-slate-900 text-white text-[10px] font-black uppercase">
                                           {cls.ageGroup}
                                         </Badge>
-                                        <Badge
-                                          variant="outline"
-                                          className={`text-[10px] font-black ${
-                                            cls.isDrawn
-                                              ? 'border-emerald-400 bg-emerald-50 text-emerald-800'
-                                              : 'border-amber-400 bg-amber-50 text-amber-800'
-                                          }`}
-                                        >
-                                          {cls.isDrawn ? 'Urutan Tampil' : 'Belum Drawing'}
-                                        </Badge>
+                                        {!cls.isDrawn && (
+                                          <Badge
+                                            variant="outline"
+                                            className="text-[10px] font-black border-amber-400 bg-amber-50 text-amber-800"
+                                          >
+                                            Belum Drawing
+                                          </Badge>
+                                        )}
                                         {classProgress.isClassCompleted && (
                                           <Badge className="bg-emerald-600 text-white text-[10px] font-black uppercase shadow-xs">
                                             ✓ Selesai Dinilai
@@ -1010,7 +896,7 @@ export default function OperatorPage() {
                                         }`}
                                       >
                                         {cls.isDirectFinal
-                                          ? `Langsung Final (${cls.athletes.length})`
+                                          ? `Final (${cls.athletes.length})`
                                           : `Penyisihan (${cls.athletes.length})`}
                                       </Badge>
                                     </div>
@@ -1106,77 +992,59 @@ export default function OperatorPage() {
                                                 </div>
                                               </div>
                                               <div className="flex items-center gap-1.5 pl-7">
-                                                {([1, 2] as const).map((vNum) => {
-                                                  const isThisActive = activeHere && activeFormHere === vNum;
-                                                  const vCount = vNum === 1 ? v1Count : v2Count;
-                                                  const isVScored = vCount >= requiredJudgeCount;
-                                                  return (
-                                                    <Button
-                                                      key={vNum}
-                                                      type="button"
-                                                      size="sm"
-                                                      onClick={() =>
-                                                        handleSendAthleteToJudges(ath, {
-                                                          round: cls.initialRound,
-                                                          groupName: classLabel,
-                                                          activeForm: vNum,
-                                                        })
-                                                      }
-                                                      title={`Tampilkan Video ${vNum} ke Console Wasit & Media`}
-                                                      className={`flex-1 h-7 px-2 text-[10px] font-black ${
-                                                        isThisActive
-                                                          ? 'bg-[#C8102E] hover:bg-[#9B0C23] text-white ring-2 ring-red-200'
-                                                          : isVScored
-                                                            ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                                                            : 'bg-gray-900 hover:bg-[#C8102E] text-white'
-                                                      }`}
-                                                    >
-                                                      <Play className="w-2.5 h-2.5 mr-1" />
-                                                      Tampilkan Video {vNum}
-                                                      {vCount > 0 ? ` (${vCount}/${requiredJudgeCount})` : ''}
-                                                    </Button>
-                                                  );
-                                                })}
+                                                {(() => {
+                                                  const singleVideoMode = resolveJudgeVideoConfig(
+                                                    athMatch?.id,
+                                                    ath,
+                                                    1,
+                                                    2,
+                                                    'poomsae'
+                                                  ).isSingleVideoTwoForms;
+                                                  return ([1, 2] as const).map((vNum) => {
+                                                    const isThisActive = activeHere && activeFormHere === vNum;
+                                                    const vCount = vNum === 1 ? v1Count : v2Count;
+                                                    const isVScored = vCount >= requiredJudgeCount;
+                                                    const g2Time =
+                                                      vNum === 2 ? formatMinSecLabel(ath.form2_start_seconds) : null;
+                                                    return (
+                                                      <Button
+                                                        key={vNum}
+                                                        type="button"
+                                                        size="sm"
+                                                        onClick={() =>
+                                                          handleSendAthleteToJudges(ath, {
+                                                            round: cls.initialRound,
+                                                            groupName: classLabel,
+                                                            activeForm: vNum,
+                                                          })
+                                                        }
+                                                        title={
+                                                          singleVideoMode
+                                                            ? `Aktifkan penilaian Gerakan ${vNum} (1 Video${g2Time ? `, mulai ${g2Time}` : ''}) di Console Wasit & Media`
+                                                            : `Tampilkan Gerakan ${vNum} (Video ${vNum}) ke Console Wasit & Media`
+                                                        }
+                                                        className={`flex-1 h-7 px-2 text-[10px] font-black ${
+                                                          isThisActive
+                                                            ? 'bg-[#C8102E] hover:bg-[#9B0C23] text-white ring-2 ring-red-200'
+                                                            : isVScored
+                                                              ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                                                              : 'bg-gray-900 hover:bg-[#C8102E] text-white'
+                                                        }`}
+                                                      >
+                                                        <Play className="w-2.5 h-2.5 mr-1" />
+                                                        Gerakan {vNum}
+                                                        {g2Time ? ` (${g2Time})` : ''}
+                                                        {vCount > 0 ? ` (${vCount}/${requiredJudgeCount})` : ''}
+                                                      </Button>
+                                                    );
+                                                  });
+                                                })()}
                                               </div>
                                             </div>
                                           );
                                         })}
                                       </div>
                                     </div>
-                                  </div>
-
-                                  <div className="p-2.5 bg-slate-100 border-t-2 border-slate-200 flex flex-wrap items-center justify-between gap-1.5">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        onClick={() => handleExecutePrestasiClass(cls, true)}
-                                        className="h-8 text-[11px] font-bold bg-[#C8102E] hover:bg-[#9B0C23] text-white"
-                                      >
-                                        <Play className="w-3.5 h-3.5 mr-1" /> Eksekusi &amp; Tampilkan
-                                      </Button>
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => handleExecutePrestasiClass(cls, false)}
-                                        className="h-8 text-[11px] font-bold bg-white border-slate-300"
-                                      >
-                                        <Calendar className="w-3.5 h-3.5 mr-1" /> Antrekan
-                                      </Button>
-                                    </div>
-
-                                    {completedPrelims > 0 && (
-                                      <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => handleRunCutoffForClass(cls)}
-                                        className="h-8 text-[11px] font-bold border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
-                                      >
-                                        <Award className="w-3.5 h-3.5 mr-1" /> Cut-Off
-                                      </Button>
-                                    )}
                                   </div>
                                 </div>
                               );
@@ -1200,7 +1068,7 @@ export default function OperatorPage() {
                     Pool Pemula / Festival — Lapangan {selectedArena}
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Susunan pool dikelompokkan berdasarkan Gender &amp; Kelompok Umur mengikuti hasil drawing resmi Admin. Eksekusi pool atau pilih atlet untuk tampil di Console Penilaian Wasit Lapangan {selectedArena}.
+                    Susunan pool dikelompokkan berdasarkan Gender &amp; Kelompok Umur mengikuti hasil drawing resmi Admin. Pilih atlet untuk langsung tampil di Console Penilaian Wasit Lapangan {selectedArena}.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1443,25 +1311,6 @@ export default function OperatorPage() {
                                               );
                                             })}
                                           </div>
-                                          <div className="p-2.5 bg-gray-50 border-t border-gray-200 flex items-center gap-1.5">
-                                            <Button
-                                              type="button"
-                                              size="sm"
-                                              onClick={() => handleExecutePemulaPool(pool, true)}
-                                              className="flex-1 h-8 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white"
-                                            >
-                                              <Play className="w-3.5 h-3.5 mr-1" /> Eksekusi &amp; Tampilkan
-                                            </Button>
-                                            <Button
-                                              type="button"
-                                              size="sm"
-                                              variant="outline"
-                                              onClick={() => handleExecutePemulaPool(pool, false)}
-                                              className="h-8 text-xs font-bold bg-white"
-                                            >
-                                              Antrekan
-                                            </Button>
-                                          </div>
                                         </div>
                                       );
                                     })}
@@ -1488,7 +1337,7 @@ export default function OperatorPage() {
                     Pool Speed Kicking — Lapangan {selectedArena}
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Susunan pool dikelompokkan berdasarkan Gender &amp; Kelompok Umur mengikuti hasil drawing resmi Admin. Eksekusi pool atau pilih atlet untuk tampil di Console Penilaian Wasit Lapangan {selectedArena}.
+                    Susunan pool dikelompokkan berdasarkan Gender &amp; Kelompok Umur mengikuti hasil drawing resmi Admin. Pilih atlet untuk langsung tampil di Console Penilaian Wasit Lapangan {selectedArena}.
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -1732,25 +1581,6 @@ export default function OperatorPage() {
                                                 );
                                               })}
                                             </div>
-                                            <div className="p-2.5 bg-gray-50 border-t border-gray-200 flex items-center gap-1.5">
-                                              <Button
-                                                type="button"
-                                                size="sm"
-                                                onClick={() => handleExecuteSpeedKickPool(pool, true)}
-                                                className="flex-1 h-8 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white"
-                                              >
-                                                <Play className="w-3.5 h-3.5 mr-1" /> Eksekusi &amp; Tampilkan
-                                              </Button>
-                                              <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => handleExecuteSpeedKickPool(pool, false)}
-                                                className="h-8 text-xs font-bold bg-white"
-                                              >
-                                                Antrekan
-                                              </Button>
-                                            </div>
                                           </div>
                                         );
                                       })}
@@ -1858,25 +1688,24 @@ export default function OperatorPage() {
                                         : 'border-red-200 bg-red-50 text-[#C8102E]'
                                     }`}
                                   >
-                                    {isSK ? 'Speed Kicking' : isTwoVideos ? 'Poomsae • 2 Video' : 'Poomsae'}
+                                    {isSK
+                                      ? 'Speed Kicking'
+                                      : isTwoVideos
+                                        ? resolveJudgeVideoConfig('op', ath, 1, 2, 'poomsae').isSingleVideoTwoForms
+                                          ? 'Poomsae • 1 Video (2 Gerakan)'
+                                          : 'Poomsae • 2 Video'
+                                        : 'Poomsae'}
                                   </Badge>
                                   <div className="text-[10px] text-gray-500 mt-0.5">{ath.category_name}</div>
                                 </td>
                                 <td className="py-2.5 px-3 text-right">
                                   <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => handleQueueSingleAthlete(ath)}
-                                      className="h-7 px-2 text-[11px] font-bold"
-                                    >
-                                      <ListChecks className="w-3 h-3 mr-1" /> Antrean
-                                    </Button>
                                     {isTwoVideos ? (
                                       <>
                                         {([1, 2] as const).map((vNum) => {
                                           const isThisActive = activeHere && activeFormHere === vNum;
+                                          const g2Time =
+                                            vNum === 2 ? formatMinSecLabel(ath.form2_start_seconds) : null;
                                           return (
                                             <Button
                                               key={vNum}
@@ -1892,7 +1721,9 @@ export default function OperatorPage() {
                                               }`}
                                             >
                                               <Play className="w-3 h-3 mr-1" />
-                                              {isThisActive ? `Aktif V${vNum}` : `Video ${vNum}`}
+                                              {isThisActive
+                                                ? `Aktif G${vNum}`
+                                                : `Gerakan ${vNum}${g2Time ? ` (${g2Time})` : ''}`}
                                             </Button>
                                           );
                                         })}

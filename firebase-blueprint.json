@@ -104,6 +104,7 @@
         "dan_level": { "type": "string", "maxLength": 64 },
         "youtube_url": { "type": "string", "maxLength": 300 },
         "youtube_url_2": { "type": "string", "maxLength": 300 },
+        "form2_start_seconds": { "type": "integer", "description": "Optional start timestamp in seconds (0-7200) for Gerakan 2." },
         "verification_status": { "type": "string", "enum": ["menunggu", "terverifikasi", "ditolak"] },
         "verification_notes": { "type": "string", "maxLength": 300 },
         "created_at": { "type": "string", "maxLength": 64 },

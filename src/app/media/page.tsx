@@ -25,7 +25,7 @@ import {
 } from '@/types/database';
 import {
   calculateFormScore,
-  calculateMatchFinalScore,
+  computeMediaMovementSummary,
   getMatchJudgeScoreBreakdown,
   isPrestasiTwoVideoTarget,
 } from '@/lib/bracket-logic';
@@ -179,51 +179,17 @@ export default function MediaProjectorPage() {
   const speedKickScores: Record<string, SpeedKickScoreDetail> =
     currentMatch?.scores?.speed_kick_scores || {};
 
-  // Check whether ALL 3 judges (J1, J2, J3) have submitted scores for the active form
-  const submittedCountActive = positions.filter((pos) =>
-    isSpeedKick ? Boolean(speedKickScores[pos]) : Boolean(activeFormResult.details[pos])
-  ).length;
-  const allActiveJudgesSubmitted =
-    Boolean(currentMatch) && submittedCountActive === positions.length;
-
-  const form1AllSubmitted =
-    Boolean(currentMatch) && positions.every((pos) => Boolean(form1Result.details[pos]));
-  const form2AllSubmitted =
-    Boolean(currentMatch) && positions.every((pos) => Boolean(form2Result.details[pos]));
-  const matchFinalCalc = currentMatch
-    ? calculateMatchFinalScore(currentMatch, settings, positions)
-    : null;
-
-  // Compute main big green score — ONLY revealed once ALL 3 judges have submitted!
-  let mainScoreDisplay = '--.--';
-  let mainScoreCaption = '';
-  if (!currentMatch) {
-    mainScoreDisplay = '0.000';
-    mainScoreCaption = 'MENUNGGU PARTAI';
-  } else if (!allActiveJudgesSubmitted) {
-    mainScoreDisplay = isSpeedKick ? '--.--' : '-.---';
-    mainScoreCaption = `MENUNGGU PENILAIAN JURI (${submittedCountActive}/${positions.length})`;
-  } else if (isSpeedKick) {
-    const sumPts = positions.reduce(
-      (acc, pos) => acc + (speedKickScores[pos]?.total_points || 0),
-      0
-    );
-    const exactAvgPts = Math.round((sumPts / positions.length + Number.EPSILON) * 100) / 100;
-    mainScoreDisplay = exactAvgPts.toFixed(2);
-    mainScoreCaption = 'NILAI AKHIR SPEED KICKING (RATA-RATA 3 JURI)';
-  } else if (isTwoForms && activeForm === 2 && form1AllSubmitted && form2AllSubmitted && matchFinalCalc?.finalScore !== null && matchFinalCalc?.finalScore !== undefined) {
-    mainScoreDisplay = matchFinalCalc.finalScore.toFixed(3);
-    mainScoreCaption = `VIDEO 1: ${form1Result.averageScore.toFixed(3)}  |  VIDEO 2: ${form2Result.averageScore.toFixed(3)}  |  NILAI AKHIR`;
-  } else {
-    mainScoreDisplay = activeFormResult.averageScore.toFixed(3);
-    const gamjeomNote =
-      activeFormResult.gamjeomAvg > 0
-        ? `  •  GAMJEOM -${activeFormResult.gamjeomAvg.toFixed(2)}`
-        : '';
-    mainScoreCaption = isTwoForms
-      ? `SKOR VIDEO ${activeForm} (RATA-RATA 3 JURI)${gamjeomNote}`
-      : `NILAI AKHIR (RATA-RATA 3 JURI)${gamjeomNote}`;
-  }
+  const mediaSummary = computeMediaMovementSummary(
+    currentMatch,
+    settings,
+    positions,
+    activeForm,
+    isTwoForms,
+    Boolean(isSpeedKick)
+  );
+  const allActiveJudgesSubmitted = mediaSummary.isMainScoreReady;
+  const mainScoreDisplay = mediaSummary.mainScoreDisplay;
+  const mainScoreCaption = mediaSummary.mainScoreCaption;
 
   // Detect live per-judge score arrivals and trigger brief visual feedback on the updated row & total score
   const liveScoreKey = currentMatch
@@ -316,8 +282,8 @@ export default function MediaProjectorPage() {
   const actLabel = isSpeedKick
     ? 'Speed Kick'
     : isTwoForms
-      ? `Video ${activeForm} (Act ${activeForm})`
-      : `Act ${activeForm}`;
+      ? `Gerakan ${activeForm}`
+      : 'Gerakan 1';
   const topBannerText = currentMatch
     ? `${categoryTitle} | ${roundLabel} | ${actLabel}`
     : `LAPANGAN ${selectedArena} | MENUNGGU PARTAI`;
@@ -597,10 +563,14 @@ export default function MediaProjectorPage() {
                   </div>
                 </div>
 
-                {/* Giant Bright Green Final Score (revealed only after all 3 judges submit) */}
-                <div className="flex-1 flex flex-col items-center justify-center min-h-[160px] gap-[1vh]">
+                {/* Giant Bright Green Score + Persistent Per-Movement Breakdown (Gerakan 1 & Gerakan 2) */}
+                <div className="flex-1 flex flex-col items-center justify-center min-h-[150px] gap-[1.1vh] py-[0.5vh]">
                   <div
-                    className={`font-bold tabular-nums leading-none tracking-tight text-[clamp(4.75rem,14.5vw,15rem)] transition-all duration-300 ${
+                    className={`font-bold tabular-nums leading-none tracking-tight transition-all duration-300 ${
+                      isTwoForms && !isSpeedKick
+                        ? 'text-[clamp(3.75rem,11.5vw,11.5rem)]'
+                        : 'text-[clamp(4.75rem,14.5vw,15rem)]'
+                    } ${
                       allActiveJudgesSubmitted
                         ? 'text-[#1DB900]'
                         : 'text-neutral-600'
@@ -610,13 +580,113 @@ export default function MediaProjectorPage() {
                   </div>
                   {mainScoreCaption && (
                     <div
-                      className={`px-5 py-1 rounded-full text-[clamp(0.75rem,1.25vw,1.2rem)] font-bold tracking-wider uppercase tabular-nums ${
+                      className={`px-5 py-1 rounded-full text-[clamp(0.7rem,1.15vw,1.1rem)] font-bold tracking-wider uppercase tabular-nums ${
                         allActiveJudgesSubmitted
                           ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/60'
                           : 'bg-amber-950/70 text-amber-300 border border-amber-700/60'
                       }`}
                     >
                       {mainScoreCaption}
+                    </div>
+                  )}
+
+                  {/* Per-Movement Score Strip — always displays Gerakan 1, Gerakan 2, and Nilai Akhir for 2-movement matches */}
+                  {currentMatch && !isSpeedKick && isTwoForms && (
+                    <div className="w-full max-w-4xl grid grid-cols-3 gap-[1vw] pt-[0.6vh]">
+                      {/* GERAKAN 1 */}
+                      <div
+                        className={`rounded-2xl border-2 px-4 py-[1vh] text-center transition-all ${
+                          activeForm === 1
+                            ? 'bg-[#251314] border-[#E51E0E] shadow-md'
+                            : mediaSummary.form1Score !== null
+                              ? 'bg-[#122616] border-emerald-600/80'
+                              : 'bg-[#151515] border-neutral-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-center gap-1.5 text-[clamp(0.65rem,1vw,0.95rem)] font-extrabold uppercase tracking-wider text-neutral-300">
+                          <span>Gerakan 1</span>
+                          {activeForm === 1 && (
+                            <span className="px-1.5 py-0.2 rounded bg-[#E51E0E] text-white text-[0.75em]">
+                              AKTIF
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
+                            mediaSummary.form1Score !== null ? 'text-[#F4EE26]' : 'text-neutral-600'
+                          }`}
+                        >
+                          {mediaSummary.form1Score !== null
+                            ? mediaSummary.form1Score.toFixed(3)
+                            : '-.---'}
+                        </div>
+                        <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
+                          {mediaSummary.form1Score !== null
+                            ? `Ak ${form1Result.accuracyAvg.toFixed(2)} • Pr ${form1Result.presentationAvg.toFixed(2)}`
+                            : `${mediaSummary.form1SubmittedCount}/${positions.length} Juri`}
+                        </div>
+                      </div>
+
+                      {/* GERAKAN 2 */}
+                      <div
+                        className={`rounded-2xl border-2 px-4 py-[1vh] text-center transition-all ${
+                          activeForm === 2
+                            ? 'bg-[#251314] border-[#E51E0E] shadow-md'
+                            : mediaSummary.form2Score !== null
+                              ? 'bg-[#122616] border-emerald-600/80'
+                              : 'bg-[#151515] border-neutral-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-center gap-1.5 text-[clamp(0.65rem,1vw,0.95rem)] font-extrabold uppercase tracking-wider text-neutral-300">
+                          <span>Gerakan 2</span>
+                          {activeForm === 2 && (
+                            <span className="px-1.5 py-0.2 rounded bg-[#E51E0E] text-white text-[0.75em]">
+                              AKTIF
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
+                            mediaSummary.form2Score !== null ? 'text-[#60A5FA]' : 'text-neutral-600'
+                          }`}
+                        >
+                          {mediaSummary.form2Score !== null
+                            ? mediaSummary.form2Score.toFixed(3)
+                            : '-.---'}
+                        </div>
+                        <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
+                          {mediaSummary.form2Score !== null
+                            ? `Ak ${form2Result.accuracyAvg.toFixed(2)} • Pr ${form2Result.presentationAvg.toFixed(2)}`
+                            : `${mediaSummary.form2SubmittedCount}/${positions.length} Juri`}
+                        </div>
+                      </div>
+
+                      {/* NILAI AKHIR (RATA-RATA 2 GERAKAN) */}
+                      <div
+                        className={`rounded-2xl border-2 px-4 py-[1vh] text-center transition-all ${
+                          mediaSummary.finalScore !== null
+                            ? 'bg-[#102b12] border-[#1DB900] shadow-md'
+                            : 'bg-[#151515] border-neutral-800'
+                        }`}
+                      >
+                        <div className="text-[clamp(0.65rem,1vw,0.95rem)] font-extrabold uppercase tracking-wider text-neutral-300">
+                          Nilai Akhir
+                        </div>
+                        <div
+                          className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
+                            mediaSummary.finalScore !== null ? 'text-[#1DB900]' : 'text-neutral-600'
+                          }`}
+                        >
+                          {mediaSummary.finalScore !== null
+                            ? mediaSummary.finalScore.toFixed(3)
+                            : '-.---'}
+                        </div>
+                        <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400">
+                          {mediaSummary.finalScore !== null
+                            ? 'Rata-rata 2 Gerakan'
+                            : 'Menunggu 2 Gerakan'}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -666,8 +736,8 @@ export default function MediaProjectorPage() {
                           {pos}
                         </th>
                       ))}
-                      <th className="py-3 px-4 text-right">Act 1</th>
-                      <th className="py-3 px-4 text-right">Act 2</th>
+                      <th className="py-3 px-4 text-right">Gerakan 1</th>
+                      <th className="py-3 px-4 text-right">Gerakan 2</th>
                       <th className="py-3 px-4 text-right">Rata-rata</th>
                     </tr>
                   </thead>

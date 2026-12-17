@@ -1,4 +1,5 @@
 import { Match, Athlete, TournamentSettings, ScoreDetail, BracketDrawing } from '@/types/database';
+import { parseYouTubeTimestampSeconds } from './utils';
 
 function roundTo2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -19,6 +20,10 @@ export function isPrestasiTwoVideoTarget(
     category_type?: string | null;
     level?: string | null;
     forms_count?: number;
+    active_form?: number;
+    scores?: {
+      form2_scores?: Record<string, unknown>;
+    } | null;
     athlete?: {
       category_type?: string | null;
       level?: string | null;
@@ -52,6 +57,15 @@ export function isPrestasiTwoVideoTarget(
     return true;
   }
 
+  // If Operator explicitly activated Gerakan 2 (active_form=2) or Form 2 scores exist on a Poomsae match
+  if (
+    matchOrAthlete?.active_form === 2 ||
+    (matchOrAthlete?.scores?.form2_scores &&
+      Object.keys(matchOrAthlete.scores.form2_scores).length > 0)
+  ) {
+    return true;
+  }
+
   const hasSecondUrl = Boolean(
     (liveAthlete?.youtube_url_2 || '').trim() ||
       (matchOrAthlete?.youtube_url_2 || '').trim() ||
@@ -65,6 +79,296 @@ export function getRequiredFormsCount(
   liveAthlete?: Parameters<typeof isPrestasiTwoVideoTarget>[1]
 ): 1 | 2 {
   return isPrestasiTwoVideoTarget(matchOrAthlete, liveAthlete) ? 2 : 1;
+}
+
+/**
+ * Resolve the Judge Console scoring mode strictly from the Operator-selected active match
+ * (and live athlete fallback). Returns 'speed_kick' when the active match/athlete is Speed Kicking,
+ * otherwise 'poomsae'.
+ */
+export function resolveJudgeScoringMode(
+  match?: {
+    category_type?: string | null;
+    category_name?: string | null;
+    group_name?: string | null;
+    poomsae_1?: string | null;
+    athlete?: {
+      category_type?: string | null;
+      category_name?: string | null;
+    } | null;
+  } | null,
+  liveAthlete?: {
+    category_type?: string | null;
+    category_name?: string | null;
+  } | null
+): 'poomsae' | 'speed_kick' {
+  if (!match) return 'poomsae';
+
+  const typeCandidates = [
+    match.category_type,
+    liveAthlete?.category_type,
+    match.athlete?.category_type,
+  ];
+  for (const raw of typeCandidates) {
+    const normalized = (raw || '').trim().toLowerCase();
+    if (
+      normalized === 'speed_kick' ||
+      normalized === 'speed_kicking' ||
+      normalized === 'speedkick'
+    ) {
+      return 'speed_kick';
+    }
+    if (
+      normalized === 'prestasi' ||
+      normalized === 'festival' ||
+      normalized === 'poomsae'
+    ) {
+      return 'poomsae';
+    }
+  }
+
+  const textHints = [
+    match.category_name,
+    match.group_name,
+    match.poomsae_1,
+    liveAthlete?.category_name,
+    match.athlete?.category_name,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  if (textHints.includes('speed kick') || textHints.includes('speedkick')) {
+    return 'speed_kick';
+  }
+
+  return 'poomsae';
+}
+
+export interface ResolvedJudgeVideo {
+  videoUrl: string | null;
+  hasSeparateSecondVideo: boolean;
+  /** True when a 2-form Poomsae athlete uses 1 single video containing both movements */
+  isSingleVideoTwoForms: boolean;
+  /** Optional start timestamp in seconds (> 0) for the active form */
+  startSeconds: number | null;
+  /**
+   * Stable iframe key:
+   * - For single-video 2-forms WITHOUT a Gerakan 2 start timestamp, omits activeForm so the video never reloads.
+   * - When Gerakan 2 has a configured start timestamp (> 0), differentiates Form 1 & Form 2 (with -s<sec>) so YouTube seeks directly to the Gerakan 2 timestamp.
+   */
+  iframeKey: string;
+}
+
+/**
+ * Resolve the active YouTube URL, start timestamp, and iframe key for Judge Console.
+ * - If a 2-form Poomsae athlete has 2 distinct YouTube URLs, Form 1 plays url1 and Form 2 plays url2.
+ * - If a 2-form Poomsae athlete only has 1 YouTube URL:
+ *   - Without `form2_start_seconds`, both Form 1 and Form 2 play url1 with an IDENTICAL iframeKey so the video never restarts.
+ *   - With `form2_start_seconds > 0`, Form 2 loads url1 at `start=form2_start_seconds` so the video automatically jumps to Gerakan 2.
+ */
+export function resolveJudgeVideoConfig(
+  matchId: string | undefined | null,
+  athlete:
+    | {
+        youtube_url?: string | null;
+        youtube_url_2?: string | null;
+        form2_start_seconds?: number | null;
+      }
+    | undefined
+    | null,
+  activeForm: 1 | 2,
+  formsCount: 1 | 2,
+  mode: 'poomsae' | 'speed_kick'
+): ResolvedJudgeVideo {
+  const url1 = (athlete?.youtube_url || '').trim() || null;
+  const url2Raw = (athlete?.youtube_url_2 || '').trim() || null;
+  const hasSeparateSecondVideo = Boolean(url2Raw && url2Raw !== url1);
+  const isSingleVideoTwoForms =
+    mode === 'poomsae' && formsCount === 2 && Boolean(url1) && !hasSeparateSecondVideo;
+
+  const explicitForm2Start =
+    mode === 'poomsae' &&
+    formsCount === 2 &&
+    typeof athlete?.form2_start_seconds === 'number' &&
+    Number.isFinite(athlete.form2_start_seconds) &&
+    athlete.form2_start_seconds > 0
+      ? Math.min(7200, Math.round(athlete.form2_start_seconds))
+      : null;
+
+  const resolvedForm2Start =
+    explicitForm2Start ??
+    (hasSeparateSecondVideo ? parseYouTubeTimestampSeconds(url2Raw) : null);
+
+  const isForm2Active = mode === 'poomsae' && formsCount === 2 && activeForm === 2;
+  const videoUrl = isForm2Active
+    ? hasSeparateSecondVideo
+      ? url2Raw
+      : url1
+    : url1;
+
+  const startSeconds = isForm2Active
+    ? resolvedForm2Start
+    : parseYouTubeTimestampSeconds(url1);
+
+  const hasForm2Jump = mode === 'poomsae' && formsCount === 2 && Boolean(resolvedForm2Start);
+
+  const iframeKey =
+    isSingleVideoTwoForms && !hasForm2Jump
+      ? `${matchId || 'none'}-single-${videoUrl || 'empty'}`
+      : `${matchId || 'none'}-f${activeForm}-${videoUrl || 'empty'}${
+          startSeconds ? `-s${startSeconds}` : ''
+        }`;
+
+  return {
+    videoUrl,
+    hasSeparateSecondVideo,
+    isSingleVideoTwoForms,
+    startSeconds,
+    iframeKey,
+  };
+}
+
+export interface MediaMovementSummary {
+  form1Score: number | null;
+  form2Score: number | null;
+  finalScore: number | null;
+  form1SubmittedCount: number;
+  form2SubmittedCount: number;
+  activeSubmittedCount: number;
+  isMainScoreReady: boolean;
+  mainScoreDisplay: string;
+  mainScoreCaption: string;
+}
+
+/**
+ * Compute consistent per-movement (Gerakan 1 & Gerakan 2) and final score display state for Media Projector.
+ * - Strictly reveals a movement's score ONLY after ALL active judges (e.g. J1, J2, J3) submit for that movement.
+ * - Retains Gerakan 1 score even after Operator switches to Gerakan 2 (and vice versa).
+ * - Reveals combined Nilai Akhir (average of Gerakan 1 & 2) once both movements are completed by all judges.
+ */
+export function computeMediaMovementSummary(
+  match: Match | undefined | null,
+  settings: TournamentSettings,
+  positions: readonly string[],
+  activeForm: 1 | 2,
+  isTwoForms: boolean,
+  isSpeedKick: boolean
+): MediaMovementSummary {
+  const totalJudges = positions.length || 3;
+
+  if (!match) {
+    return {
+      form1Score: null,
+      form2Score: null,
+      finalScore: null,
+      form1SubmittedCount: 0,
+      form2SubmittedCount: 0,
+      activeSubmittedCount: 0,
+      isMainScoreReady: false,
+      mainScoreDisplay: '0.000',
+      mainScoreCaption: 'MENUNGGU PARTAI',
+    };
+  }
+
+  if (isSpeedKick) {
+    const skScores = match.scores?.speed_kick_scores || {};
+    const submittedCount = positions.filter((pos) => Boolean(skScores[pos])).length;
+    const allSubmitted = submittedCount === totalJudges;
+    if (!allSubmitted) {
+      return {
+        form1Score: null,
+        form2Score: null,
+        finalScore: null,
+        form1SubmittedCount: submittedCount,
+        form2SubmittedCount: 0,
+        activeSubmittedCount: submittedCount,
+        isMainScoreReady: false,
+        mainScoreDisplay: '--.--',
+        mainScoreCaption: `MENUNGGU PENILAIAN JURI (${submittedCount}/${totalJudges})`,
+      };
+    }
+    const sumPts = positions.reduce((acc, pos) => acc + (skScores[pos]?.total_points || 0), 0);
+    const exactAvgPts = roundTo2(sumPts / totalJudges);
+    return {
+      form1Score: exactAvgPts,
+      form2Score: null,
+      finalScore: exactAvgPts,
+      form1SubmittedCount: submittedCount,
+      form2SubmittedCount: 0,
+      activeSubmittedCount: submittedCount,
+      isMainScoreReady: true,
+      mainScoreDisplay: exactAvgPts.toFixed(2),
+      mainScoreCaption: `NILAI AKHIR SPEED KICKING (RATA-RATA ${totalJudges} JURI)`,
+    };
+  }
+
+  const form1Result = calculateFormScore(match.scores?.form1_scores || {}, settings, positions);
+  const form2Result = calculateFormScore(match.scores?.form2_scores || {}, settings, positions);
+  const form1SubmittedCount = positions.filter((pos) => Boolean(form1Result.details[pos])).length;
+  const form2SubmittedCount = positions.filter((pos) => Boolean(form2Result.details[pos])).length;
+  const form1AllSubmitted = form1SubmittedCount === totalJudges;
+  const form2AllSubmitted = form2SubmittedCount === totalJudges;
+
+  const form1Score = form1AllSubmitted ? form1Result.averageScore : null;
+  const form2Score = form2AllSubmitted ? form2Result.averageScore : null;
+
+  const activeResult = activeForm === 2 ? form2Result : form1Result;
+  const activeSubmittedCount = activeForm === 2 ? form2SubmittedCount : form1SubmittedCount;
+  const activeAllSubmitted = activeForm === 2 ? form2AllSubmitted : form1AllSubmitted;
+
+  const finalScore = isTwoForms
+    ? form1Score !== null && form2Score !== null
+      ? roundTo3((form1Score + form2Score) / 2)
+      : null
+    : form1Score;
+
+  if (!activeAllSubmitted) {
+    return {
+      form1Score,
+      form2Score,
+      finalScore,
+      form1SubmittedCount,
+      form2SubmittedCount,
+      activeSubmittedCount,
+      isMainScoreReady: false,
+      mainScoreDisplay: '-.---',
+      mainScoreCaption: isTwoForms
+        ? `MENUNGGU PENILAIAN GERAKAN ${activeForm} (${activeSubmittedCount}/${totalJudges} JURI)`
+        : `MENUNGGU PENILAIAN JURI (${activeSubmittedCount}/${totalJudges})`,
+    };
+  }
+
+  if (isTwoForms && activeForm === 2 && finalScore !== null) {
+    return {
+      form1Score,
+      form2Score,
+      finalScore,
+      form1SubmittedCount,
+      form2SubmittedCount,
+      activeSubmittedCount,
+      isMainScoreReady: true,
+      mainScoreDisplay: finalScore.toFixed(3),
+      mainScoreCaption: 'NILAI AKHIR (RATA-RATA GERAKAN 1 & GERAKAN 2)',
+    };
+  }
+
+  const gamjeomNote =
+    activeResult.gamjeomAvg > 0 ? `  •  GAMJEOM -${activeResult.gamjeomAvg.toFixed(2)}` : '';
+
+  return {
+    form1Score,
+    form2Score,
+    finalScore,
+    form1SubmittedCount,
+    form2SubmittedCount,
+    activeSubmittedCount,
+    isMainScoreReady: true,
+    mainScoreDisplay: activeResult.averageScore.toFixed(3),
+    mainScoreCaption: isTwoForms
+      ? `SKOR GERAKAN ${activeForm} (RATA-RATA ${totalJudges} JURI)${gamjeomNote}`
+      : `NILAI AKHIR (RATA-RATA ${totalJudges} JURI)${gamjeomNote}`,
+  };
 }
 
 /**

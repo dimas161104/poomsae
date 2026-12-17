@@ -14,7 +14,12 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Athlete, BranchFilter, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
 import { dbService } from '@/lib/db-service';
-import { formatSpeedKickCategoryName, getSportBranch, isSpeedKickEntry } from '@/lib/utils';
+import {
+  formatSpeedKickCategoryName,
+  getSportBranch,
+  isSpeedKickEntry,
+  combineMinSecToSeconds,
+} from '@/lib/utils';
 import {
   FileSpreadsheet,
   Upload,
@@ -192,6 +197,20 @@ function parseGender(
   return 'Putra';
 }
 
+function parseForm2StartSecondsInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = parseInt(trimmed, 10);
+    return secs > 0 ? Math.min(7200, secs) : null;
+  }
+  const colonParts = trimmed.split(':').map((p) => p.trim());
+  if (colonParts.length === 2 && colonParts.every((p) => /^\d+$/.test(p))) {
+    return combineMinSecToSeconds(colonParts[0], colonParts[1]);
+  }
+  return null;
+}
+
 export function parseWorkbookToAthletes(
   workbook: XLSX.WorkBook,
   selectedSheet: string,
@@ -346,6 +365,19 @@ export function parseWorkbookToAthletes(
         ? formatSpeedKickCategoryName(ageGroup, resolvedGender)
         : `Poomsae ${poomsaeStyle} ${ageGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
 
+      const form2StartRaw = pickColumn(row, [
+        'mulai_gerakan_2',
+        'waktu_gerakan_2',
+        'start_gerakan_2',
+        'mulai_g2',
+        'form2_start',
+        'form2_start_seconds',
+      ]);
+      const form2StartSeconds =
+        !isSpeedKick && resolvedLevel === 'prestasi'
+          ? parseForm2StartSecondsInput(form2StartRaw)
+          : null;
+
       const branchKey = isSpeedKick ? 'sk' : 'pm';
       athletes.push({
         id: `ath-xls-${branchKey}-${timestamp}-s${sheetIdx}-r${rowIdx}`,
@@ -373,6 +405,7 @@ export function parseWorkbookToAthletes(
           !isSpeedKick && resolvedLevel === 'prestasi' && youtubeUrl2
             ? youtubeUrl2.slice(0, 300)
             : null,
+        form2_start_seconds: form2StartSeconds,
         verification_status: 'menunggu',
         verification_notes: `Diimpor dari Excel (${sheetName})`,
         created_at: nowIso,
