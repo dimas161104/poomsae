@@ -3812,7 +3812,7 @@ function AdminContent() {
                           <option value="J3">Juri 3 (J3)</option>
                           <option value="J4">Juri 4 (J4)</option>
                           <option value="J5">Juri 5 (J5)</option>
-                          <option value="cadangan">Juri Cadangan</option>
+                          <option value="cadangan">Technical Delegate</option>
                         </select>
                       </div>
                     </div>
@@ -3953,7 +3953,7 @@ function AdminContent() {
                         <td className="py-2.5 px-3">Lapangan {j.assigned_arena}</td>
                         <td className="py-2.5 px-3">
                           <Badge variant={j.is_backup ? 'warning' : 'default'} className="text-[10px]">
-                            {j.position}
+                            {j.position === 'cadangan' ? 'Technical Delegate' : j.position}
                           </Badge>
                         </td>
                         <td className="py-2.5 px-3 text-center">
@@ -6726,7 +6726,7 @@ function AdminContent() {
                     <option value="J3">Juri 3 (J3)</option>
                     <option value="J4">Juri 4 (J4)</option>
                     <option value="J5">Juri 5 (J5)</option>
-                    <option value="cadangan">Juri Cadangan</option>
+                    <option value="cadangan">Technical Delegate</option>
                   </select>
                 </div>
                 <div>

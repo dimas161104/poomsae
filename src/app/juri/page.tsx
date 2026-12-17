@@ -943,7 +943,7 @@ export default function JudgeStationPage() {
           <div className="flex items-center gap-1.5 min-w-0">
             <Shield className="h-3.5 w-3.5 text-[#C8102E] shrink-0" />
             <span className="font-black text-xs text-slate-900 truncate">
-              Meja {judgePosition} · {judgeName}
+              {judgePosition === 'cadangan' ? 'Technical Delegate' : `Meja ${judgePosition}`} · {judgeName}
             </span>
           </div>
 

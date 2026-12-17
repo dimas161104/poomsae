@@ -508,7 +508,7 @@ function LoginContent() {
                       <option value="J3">Juri 3 (J3)</option>
                       <option value="J4">Juri 4 (J4)</option>
                       <option value="J5">Juri 5 (J5)</option>
-                      <option value="cadangan">Juri Cadangan</option>
+                      <option value="cadangan">Technical Delegate</option>
                     </select>
                   </div>
                 </div>
@@ -582,21 +582,13 @@ function LoginContent() {
                   </select>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-2">
+                <div className="pt-2">
                   <Button 
                     type="submit" 
                     loading={loading} 
-                    className="h-11 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] shadow-md cursor-pointer"
+                    className="w-full h-11 text-xs font-bold bg-[#C8102E] hover:bg-[#9B0C23] shadow-md cursor-pointer"
                   >
-                    <Monitor className="w-4 h-4 mr-1" /> Buka Layar Proyektor
-                  </Button>
-                  <Button 
-                    type="button"
-                    variant="outline"
-                    onClick={() => router.push('/monitor')}
-                    className="h-11 text-xs font-bold border-gray-300 hover:bg-gray-50"
-                  >
-                    Buka Klasemen Publik
+                    <Monitor className="w-4 h-4 mr-1.5" /> Buka Layar Proyektor
                   </Button>
                 </div>
               </form>
