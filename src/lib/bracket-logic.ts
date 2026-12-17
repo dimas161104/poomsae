@@ -1023,6 +1023,19 @@ export function getPoomsaeStyle(categoryName?: string | null): PoomsaeStyle {
   return (categoryName || '').toLowerCase().includes('freestyle') ? 'Freestyle' : 'Recognized';
 }
 
+export function isFreestyleMatch(match?: Match, athlete?: Athlete): boolean {
+  const textHints = [
+    match?.category_name,
+    match?.group_name,
+    athlete?.category_name,
+    match?.athlete?.category_name,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return textHints.includes('freestyle');
+}
+
 export function getPoomsaeTypeLabel(
   participationType: 'individu' | 'pair',
   categoryName?: string | null
@@ -1961,6 +1974,8 @@ export function evaluateSpeedKickPoolStandings(
 
     const match = sortedCandidates[0] || null;
     const breakdown = match ? getMatchJudgeScoreBreakdown(match, settings) : null;
+    const requiredJudgeCount = settings?.judges_per_session === 5 ? 5 : 3;
+    const submittedJudgeCount = breakdown?.submittedJudgeCount ?? 0;
     const rawScore =
       match && typeof match.speed_kick_total_points === 'number' && match.speed_kick_total_points > 0
         ? match.speed_kick_total_points
@@ -1970,8 +1985,14 @@ export function evaluateSpeedKickPoolStandings(
             ? breakdown.overallAverage
             : null;
 
-    const isScored = Boolean(match && match.status === 'selesai' && rawScore !== null && rawScore > 0);
-    const isInProgress = Boolean(match && !isScored && (match.status === 'aktif' || match.is_current));
+    const allJudgesSubmitted =
+      submittedJudgeCount >= requiredJudgeCount && rawScore !== null && rawScore > 0;
+    const isScored = Boolean(
+      match && rawScore !== null && rawScore > 0 && (match.status === 'selesai' || allJudgesSubmitted)
+    );
+    const isInProgress = Boolean(
+      match && !isScored && (match.status === 'aktif' || match.is_current || submittedJudgeCount > 0)
+    );
 
     return {
       athleteId: ath.id,
@@ -1980,6 +2001,8 @@ export function evaluateSpeedKickPoolStandings(
       score: rawScore,
       isScored,
       isInProgress,
+      submittedJudgeCount,
+      requiredJudgeCount,
     };
   });
 
@@ -2017,6 +2040,8 @@ export function evaluateSpeedKickPoolStandings(
       score: row.score,
       isScored: row.isScored,
       isInProgress: row.isInProgress,
+      submittedJudgeCount: row.submittedJudgeCount,
+      requiredJudgeCount: row.requiredJudgeCount,
       rank,
       juaraLabel,
       medalInfo,
@@ -2046,6 +2071,8 @@ export interface PemulaAthleteStanding {
   score: number | null;
   isScored: boolean;
   isInProgress: boolean;
+  submittedJudgeCount: number;
+  requiredJudgeCount: number;
   rank: number | null;
   juaraLabel: string | null;
   medalInfo: { medal: 'Emas' | 'Perak' | 'Perunggu'; color: string } | null;
@@ -2061,7 +2088,8 @@ export interface PemulaPoolStandingResult {
 /**
  * Evaluates scoring progress & champion standings for a single Pemula pool (1 kelompok).
  * Champion / medal labels (Juara 1 Emas, Juara 2 Perak, Juara 3 Perunggu) are ONLY populated
- * after EVERY athlete in that pool has completed scoring (status === 'selesai' with valid score).
+ * after EVERY athlete in that pool has completed scoring (status === 'selesai' or all judges
+ * submitted with valid score).
  */
 export function evaluatePemulaPoolStandings(
   pool: Pick<PemulaPoolGroup, 'groupName' | 'athletes'>,
@@ -2069,6 +2097,7 @@ export function evaluatePemulaPoolStandings(
   settings?: TournamentSettings
 ): PemulaPoolStandingResult {
   const byAthleteId: Record<string, PemulaAthleteStanding> = {};
+  const requiredJudgeCount = settings?.judges_per_session === 5 ? 5 : 3;
 
   const rows = pool.athletes.map((ath, originalIdx) => {
     const candidates = matches.filter(
@@ -2079,7 +2108,7 @@ export function evaluatePemulaPoolStandings(
         (m.level === 'pemula' || m.category_type === 'festival' || m.group_name === pool.groupName)
     );
 
-    // Prefer exact pool match that is completed -> any completed match -> exact pool match -> latest match
+    // Prefer exact pool match that is completed -> any completed match -> most judge submissions -> exact pool match -> latest match
     const sortedCandidates = [...candidates].sort((a, b) => {
       const aExact = a.group_name === pool.groupName ? 1 : 0;
       const bExact = b.group_name === pool.groupName ? 1 : 0;
@@ -2090,12 +2119,16 @@ export function evaluatePemulaPoolStandings(
         if (bExact && bDone && !(aExact && aDone)) return 1;
       }
       if (aDone !== bDone) return bDone - aDone;
+      const aSub = getMatchJudgeScoreBreakdown(a, settings).submittedJudgeCount;
+      const bSub = getMatchJudgeScoreBreakdown(b, settings).submittedJudgeCount;
+      if (aSub !== bSub) return bSub - aSub;
       if (aExact !== bExact) return bExact - aExact;
       return (b.updated_at || '').localeCompare(a.updated_at || '');
     });
 
     const match = sortedCandidates[0] || null;
     const breakdown = match ? getMatchJudgeScoreBreakdown(match, settings) : null;
+    const submittedJudgeCount = breakdown?.submittedJudgeCount ?? 0;
     const rawScore =
       match && typeof match.final_score === 'number' && match.final_score > 0
         ? match.final_score
@@ -2103,8 +2136,19 @@ export function evaluatePemulaPoolStandings(
           ? breakdown.overallAverage
           : null;
 
-    const isScored = Boolean(match && match.status === 'selesai' && rawScore !== null && rawScore > 0);
-    const isInProgress = Boolean(match && !isScored && (match.status === 'aktif' || match.is_current));
+    const allJudgesSubmitted =
+      submittedJudgeCount >= requiredJudgeCount && rawScore !== null && rawScore > 0;
+    const isScored = Boolean(
+      match &&
+        rawScore !== null &&
+        rawScore > 0 &&
+        (match.status === 'selesai' || allJudgesSubmitted)
+    );
+    const isInProgress = Boolean(
+      match &&
+        !isScored &&
+        (match.status === 'aktif' || match.is_current || submittedJudgeCount > 0)
+    );
 
     // Tie-breaker metrics (WT standard: presentation average -> accuracy average)
     let presentationAvg = 0;
@@ -2131,6 +2175,7 @@ export function evaluatePemulaPoolStandings(
       score: rawScore,
       isScored,
       isInProgress,
+      submittedJudgeCount,
       presentationAvg,
       accuracyAvg,
     };
@@ -2174,6 +2219,8 @@ export function evaluatePemulaPoolStandings(
       score: row.score,
       isScored: row.isScored,
       isInProgress: row.isInProgress,
+      submittedJudgeCount: row.submittedJudgeCount,
+      requiredJudgeCount,
       rank,
       juaraLabel,
       medalInfo,
@@ -2275,3 +2322,137 @@ export function evaluatePrestasiClassProgress(
     byAthleteId,
   };
 }
+
+export interface SpeedKickPointConfig {
+  punchPoint: number;
+  bodyPoint: number;
+  headPoint: number;
+  spinHeadPoint: number;
+}
+
+export interface SpeedKickCalculationResult {
+  punches: number;
+  body_kicks: number;
+  head_kicks: number;
+  spin_head_kicks: number;
+  total_strikes: number;
+  total_points: number;
+}
+
+function clampSpeedKickPoint(val: unknown, fallback: number): number {
+  if (val === '' || val === null || val === undefined) return fallback;
+  const num = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(num) ? Math.max(0, Math.min(20, num)) : fallback;
+}
+
+export function isLegacyPrePunchSpeedKickSettings(
+  settings?: Partial<TournamentSettings> | null
+): boolean {
+  if (!settings) return false;
+  const hasExplicitPunch =
+    typeof settings.speed_kick_punch_point === 'number' &&
+    Number.isFinite(settings.speed_kick_punch_point);
+  return (
+    !hasExplicitPunch &&
+    settings.speed_kick_head_point === 3 &&
+    settings.speed_kick_spin_head_point === 4
+  );
+}
+
+export function resolveSpeedKickPointConfig(
+  settings?: Partial<TournamentSettings> | null
+): SpeedKickPointConfig {
+  if (!settings) {
+    return {
+      punchPoint: 1.0,
+      bodyPoint: 1.0,
+      headPoint: 2.0,
+      spinHeadPoint: 2.0,
+    };
+  }
+
+  const isLegacyDefaults = isLegacyPrePunchSpeedKickSettings(settings);
+
+  return {
+    punchPoint: clampSpeedKickPoint(settings.speed_kick_punch_point, 1.0),
+    bodyPoint: clampSpeedKickPoint(settings.speed_kick_body_point, 1.0),
+    headPoint: isLegacyDefaults
+      ? 2.0
+      : clampSpeedKickPoint(settings.speed_kick_head_point, 2.0),
+    spinHeadPoint: isLegacyDefaults
+      ? 2.0
+      : clampSpeedKickPoint(settings.speed_kick_spin_head_point, 2.0),
+  };
+}
+
+export function normalizeTournamentSettingsSpeedKick(
+  settings: TournamentSettings
+): TournamentSettings {
+  const cfg = resolveSpeedKickPointConfig(settings);
+  return {
+    ...settings,
+    speed_kick_punch_point: cfg.punchPoint,
+    speed_kick_body_point: cfg.bodyPoint,
+    speed_kick_head_point: cfg.headPoint,
+    speed_kick_spin_head_point: cfg.spinHeadPoint,
+  };
+}
+
+export function mergeTournamentSettingsWithDefaults(
+  defaults: TournamentSettings,
+  raw: Partial<TournamentSettings> | null | undefined
+): TournamentSettings {
+  if (!raw) return normalizeTournamentSettingsSpeedKick(defaults);
+  const upgradedRaw: Partial<TournamentSettings> = isLegacyPrePunchSpeedKickSettings(raw)
+    ? {
+        ...raw,
+        speed_kick_punch_point: 1.0,
+        speed_kick_body_point:
+          typeof raw.speed_kick_body_point === 'number' &&
+          Number.isFinite(raw.speed_kick_body_point)
+            ? raw.speed_kick_body_point
+            : 1.0,
+        speed_kick_head_point: 2.0,
+        speed_kick_spin_head_point: 2.0,
+      }
+    : raw;
+
+  return normalizeTournamentSettingsSpeedKick({
+    ...defaults,
+    ...upgradedRaw,
+  });
+}
+
+export function calculateSpeedKickJudgePoints(
+  counts: {
+    punches?: number;
+    body_kicks?: number;
+    head_kicks?: number;
+    spin_head_kicks?: number;
+  },
+  settings?: Partial<TournamentSettings> | null
+): SpeedKickCalculationResult {
+  const cfg = resolveSpeedKickPointConfig(settings);
+  const punches = Math.max(0, Math.round(Number(counts.punches) || 0));
+  const body_kicks = Math.max(0, Math.round(Number(counts.body_kicks) || 0));
+  const head_kicks = Math.max(0, Math.round(Number(counts.head_kicks) || 0));
+  const spin_head_kicks = Math.max(0, Math.round(Number(counts.spin_head_kicks) || 0));
+
+  const rawPoints =
+    punches * cfg.punchPoint +
+    body_kicks * cfg.bodyPoint +
+    head_kicks * cfg.headPoint +
+    spin_head_kicks * cfg.spinHeadPoint;
+
+  const total_points = Math.round((rawPoints + Number.EPSILON) * 10) / 10;
+
+  return {
+    punches,
+    body_kicks,
+    head_kicks,
+    spin_head_kicks,
+    total_strikes: punches + body_kicks + head_kicks + spin_head_kicks,
+    total_points,
+  };
+}
+

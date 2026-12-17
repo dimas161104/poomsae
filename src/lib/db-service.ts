@@ -51,9 +51,12 @@ import {
 } from '@/types/database';
 import {
   calculateMatchFinalScore,
+  calculateSpeedKickJudgePoints,
   getRequiredFormsCount,
+  mergeTournamentSettingsWithDefaults,
   normalizeJudgeScoreDetail,
   resolveAthletePoomsaeNames,
+  resolveSpeedKickPointConfig,
 } from './bracket-logic';
 
 // Initial Default Tournament Settings
@@ -65,9 +68,10 @@ export const DEFAULT_SETTINGS: TournamentSettings = {
   judges_per_session: 3, // Default 3 judges (+1 backup)
   has_backup_judge: true,
   forms_count: 2, // Default 2 forms
+  speed_kick_punch_point: 1.0,
   speed_kick_body_point: 1.0,
-  speed_kick_head_point: 3.0,
-  speed_kick_spin_head_point: 4.0,
+  speed_kick_head_point: 2.0,
+  speed_kick_spin_head_point: 2.0,
   minor_deduction: 0.10,
   major_deduction: 0.30,
   gamjeom_penalty: 0.30,
@@ -449,9 +453,15 @@ function toSettingsPayload(s: TournamentSettings, isCreate: boolean): Record<str
     judges_per_session: s.judges_per_session === 5 ? 5 : 3,
     has_backup_judge: Boolean(s.has_backup_judge),
     forms_count: s.forms_count === 1 ? 1 : 2,
-    speed_kick_body_point: Math.max(0, Math.min(20, Number(s.speed_kick_body_point) || 1)),
-    speed_kick_head_point: Math.max(0, Math.min(20, Number(s.speed_kick_head_point) || 3)),
-    speed_kick_spin_head_point: Math.max(0, Math.min(20, Number(s.speed_kick_spin_head_point) || 4)),
+    ...(() => {
+      const skCfg = resolveSpeedKickPointConfig(s);
+      return {
+        speed_kick_punch_point: skCfg.punchPoint,
+        speed_kick_body_point: skCfg.bodyPoint,
+        speed_kick_head_point: skCfg.headPoint,
+        speed_kick_spin_head_point: skCfg.spinHeadPoint,
+      };
+    })(),
     minor_deduction: Math.max(0, Math.min(2, Number(s.minor_deduction) || 0.1)),
     major_deduction: Math.max(0, Math.min(2, Number(s.major_deduction) || 0.3)),
     gamjeom_penalty: Math.max(0, Math.min(2, Number(s.gamjeom_penalty) || 0.3)),
@@ -675,7 +685,12 @@ class DataService {
         this.channel = new BroadcastChannel('poomsae_sync_bus');
         this.channel.onmessage = (event) => {
           if (event.data?.type === 'SYNC_STATE' || event.data?.type === 'SYNC_SLICE') {
-            if (event.data.settings) this.settings = event.data.settings;
+            if (event.data.settings) {
+              this.settings = mergeTournamentSettingsWithDefaults(
+                DEFAULT_SETTINGS,
+                event.data.settings as Partial<TournamentSettings>
+              );
+            }
             if (event.data.matches) {
               this.matches = event.data.forceReplaceMatches
                 ? event.data.matches
@@ -691,7 +706,12 @@ class DataService {
         };
 
         const localSettings = localStorage.getItem('poomsae_settings');
-        if (localSettings) this.settings = JSON.parse(localSettings);
+        if (localSettings) {
+          this.settings = mergeTournamentSettingsWithDefaults(
+            DEFAULT_SETTINGS,
+            JSON.parse(localSettings) as Partial<TournamentSettings>
+          );
+        }
 
         const localMatches = localStorage.getItem('poomsae_matches');
         if (localMatches) this.matches = JSON.parse(localMatches);
@@ -716,7 +736,10 @@ class DataService {
           if (!event.key || !event.newValue) return;
           try {
             if (event.key === 'poomsae_settings') {
-              this.settings = JSON.parse(event.newValue);
+              this.settings = mergeTournamentSettingsWithDefaults(
+                DEFAULT_SETTINGS,
+                JSON.parse(event.newValue) as Partial<TournamentSettings>
+              );
               this.notify();
             } else if (event.key === 'poomsae_matches') {
               const incoming = JSON.parse(event.newValue) as Match[];
@@ -859,7 +882,10 @@ class DataService {
       (snapshot) => {
         if (snapshot.exists()) {
           this.firestoreSyncedDocs.settings = true;
-          this.settings = { ...DEFAULT_SETTINGS, ...(snapshot.data() as TournamentSettings) };
+          this.settings = mergeTournamentSettingsWithDefaults(
+            DEFAULT_SETTINGS,
+            snapshot.data() as Partial<TournamentSettings>
+          );
           this.saveLocalSliceAndNotify('settings');
         }
       },
@@ -2571,24 +2597,26 @@ class DataService {
 
     const buildMergedSpeedKick = (baseMatch: Match): Match => {
       const baseScores = baseMatch.scores || { form1_scores: {}, form2_scores: {} };
-      const bodyPt = this.settings.speed_kick_body_point || 1.0;
-      const headPt = this.settings.speed_kick_head_point || 3.0;
-      const spinPt = this.settings.speed_kick_spin_head_point || 4.0;
-      const bodyKicks = Math.max(0, Math.round(Number(scoreDetail.body_kicks) || 0));
-      const headKicks = Math.max(0, Math.round(Number(scoreDetail.head_kicks) || 0));
-      const spinKicks = Math.max(0, Math.round(Number(scoreDetail.spin_head_kicks) || 0));
-      const computedPoints =
-        Math.round((bodyKicks * bodyPt + headKicks * headPt + spinKicks * spinPt + Number.EPSILON) * 10) / 10;
+      const calc = calculateSpeedKickJudgePoints(
+        {
+          punches: scoreDetail.punches,
+          body_kicks: scoreDetail.body_kicks,
+          head_kicks: scoreDetail.head_kicks,
+          spin_head_kicks: scoreDetail.spin_head_kicks,
+        },
+        this.settings
+      );
 
       const mergedSpeedScores: Record<string, SpeedKickScoreDetail> = {
         ...(baseScores.speed_kick_scores || {}),
         [posKey]: {
           ...scoreDetail,
           judge_position: posKey,
-          body_kicks: bodyKicks,
-          head_kicks: headKicks,
-          spin_head_kicks: spinKicks,
-          total_points: computedPoints,
+          punches: calc.punches,
+          body_kicks: calc.body_kicks,
+          head_kicks: calc.head_kicks,
+          spin_head_kicks: calc.spin_head_kicks,
+          total_points: calc.total_points,
         },
       };
       const speedList = Object.values(mergedSpeedScores);

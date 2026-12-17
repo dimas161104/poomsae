@@ -12,6 +12,7 @@
         "judges_per_session": { "type": "integer" },
         "has_backup_judge": { "type": "boolean" },
         "forms_count": { "type": "integer" },
+        "speed_kick_punch_point": { "type": "number" },
         "speed_kick_body_point": { "type": "number" },
         "speed_kick_head_point": { "type": "number" },
         "speed_kick_spin_head_point": { "type": "number" },

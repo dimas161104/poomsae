@@ -36,9 +36,10 @@ export default function MonitorPage() {
     judges_per_session: 3,
     has_backup_judge: true,
     forms_count: 2,
+    speed_kick_punch_point: 1.0,
     speed_kick_body_point: 1.0,
-    speed_kick_head_point: 3.0,
-    speed_kick_spin_head_point: 4.0,
+    speed_kick_head_point: 2.0,
+    speed_kick_spin_head_point: 2.0,
     minor_deduction: 0.1,
     major_deduction: 0.3,
     gamjeom_penalty: 0.3,
@@ -382,7 +383,12 @@ export default function MonitorPage() {
                     {positions.map(pos => {
                       if (isSpeedKick) {
                         const sk = speedScores[pos];
-                        const totalKicks = sk ? sk.body_kicks + sk.head_kicks + sk.spin_head_kicks : 0;
+                        const totalKicks = sk
+                          ? (sk.punches || 0) +
+                            (sk.body_kicks || 0) +
+                            (sk.head_kicks || 0) +
+                            (sk.spin_head_kicks || 0)
+                          : 0;
                         return (
                           <div
                             key={pos}
@@ -398,8 +404,12 @@ export default function MonitorPage() {
                               {sk ? sk.total_points.toFixed(1) : '--.-'}
                             </div>
                             <div className="text-[10px] text-gray-500 pt-1 border-t flex justify-between">
-                              <span>Tendangan: {sk ? totalKicks : '-'}</span>
-                              <span>{sk ? `B:${sk.body_kicks} H:${sk.head_kicks} S:${sk.spin_head_kicks}` : 'Menunggu'}</span>
+                              <span>Serangan: {sk ? totalKicks : '-'}</span>
+                              <span>
+                                {sk
+                                  ? `P:${sk.punches || 0} B:${sk.body_kicks || 0} H:${sk.head_kicks || 0} S:${sk.spin_head_kicks || 0}`
+                                  : 'Menunggu'}
+                              </span>
                             </div>
                           </div>
                         );

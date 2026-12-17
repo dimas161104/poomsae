@@ -13,6 +13,10 @@ import {
   groupPemulaByClass,
   buildManualPemulaDrawingPayload,
   buildExcelPemulaDrawings,
+  evaluatePemulaPoolStandings,
+  resolveSpeedKickPointConfig,
+  mergeTournamentSettingsWithDefaults,
+  calculateSpeedKickJudgePoints,
 } from './bracket-logic';
 import {
   parseYouTubeTimestampSeconds,
@@ -31,9 +35,10 @@ const BASE_SETTINGS: TournamentSettings = {
   judges_per_session: 3,
   has_backup_judge: true,
   forms_count: 2,
+  speed_kick_punch_point: 1.0,
   speed_kick_body_point: 1.0,
-  speed_kick_head_point: 3.0,
-  speed_kick_spin_head_point: 4.0,
+  speed_kick_head_point: 2.0,
+  speed_kick_spin_head_point: 2.0,
   minor_deduction: 0.1,
   major_deduction: 0.3,
   gamjeom_penalty: 0.3,
@@ -568,6 +573,159 @@ test('buildExcelPemulaDrawings builds manual pools directly from Excel Pool and 
     ['Bagas', 'Zaki']
   );
 });
+
+test('evaluatePemulaPoolStandings distinguishes scored (selesai or all judges submitted), partial, and unscored athletes', () => {
+  const a1 = makePemulaAthlete('pm1', 'Siti');
+  const a2 = makePemulaAthlete('pm2', 'Budi');
+  const a3 = makePemulaAthlete('pm3', 'Tono');
+  const pool = {
+    groupName: 'Pool A • Cadet Putra (Pemula)',
+    athletes: [a1, a2, a3],
+  };
+
+  const matches: Match[] = [
+    // pm1: all 3 judges submitted, even though status is 'menunggu' after switching athlete
+    {
+      id: 'm-pm1',
+      match_number: 101,
+      arena_code: 'A',
+      athlete_id: 'pm1',
+      athlete: a1,
+      category_name: a1.category_name || 'Pemula Cadet Putra',
+      category_type: 'festival',
+      level: 'pemula',
+      participation_type: 'individu',
+      round: 'final',
+      group_name: pool.groupName,
+      forms_count: 1,
+      poomsae_1: 'Taegeuk 1',
+      active_form: 1,
+      status: 'menunggu',
+      is_current: false,
+      operator_notes: '',
+      final_score: 8.4,
+      scores: {
+        form1_scores: {
+          J1: makeScore('J1', 3.4, 1.7, 1.7, 1.6),
+          J2: makeScore('J2', 3.4, 1.7, 1.7, 1.6),
+          J3: makeScore('J3', 3.4, 1.7, 1.7, 1.6),
+        },
+        form2_scores: {},
+      },
+      started_at: null,
+      completed_at: null,
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:05:00.000Z',
+    },
+    // pm2: partial (1/3 judge submitted)
+    {
+      id: 'm-pm2',
+      match_number: 102,
+      arena_code: 'A',
+      athlete_id: 'pm2',
+      athlete: a2,
+      category_name: a2.category_name || 'Pemula Cadet Putra',
+      category_type: 'festival',
+      level: 'pemula',
+      participation_type: 'individu',
+      round: 'final',
+      group_name: pool.groupName,
+      forms_count: 1,
+      poomsae_1: 'Taegeuk 1',
+      active_form: 1,
+      status: 'aktif',
+      is_current: true,
+      operator_notes: '',
+      final_score: null,
+      scores: {
+        form1_scores: {
+          J1: makeScore('J1', 3.1, 1.7, 1.7, 1.6),
+        },
+        form2_scores: {},
+      },
+      started_at: null,
+      completed_at: null,
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:06:00.000Z',
+    },
+  ];
+
+  const standings = evaluatePemulaPoolStandings(pool, matches, BASE_SETTINGS);
+  assert.equal(standings.completedCount, 1);
+  assert.equal(standings.totalCount, 3);
+  assert.equal(standings.isPoolCompleted, false);
+
+  assert.equal(standings.byAthleteId['pm1'].isScored, true);
+  assert.equal(standings.byAthleteId['pm1'].submittedJudgeCount, 3);
+  assert.equal(standings.byAthleteId['pm1'].requiredJudgeCount, 3);
+
+  assert.equal(standings.byAthleteId['pm2'].isScored, false);
+  assert.equal(standings.byAthleteId['pm2'].isInProgress, true);
+  assert.equal(standings.byAthleteId['pm2'].submittedJudgeCount, 1);
+
+  assert.equal(standings.byAthleteId['pm3'].isScored, false);
+  assert.equal(standings.byAthleteId['pm3'].isInProgress, false);
+  assert.equal(standings.byAthleteId['pm3'].submittedJudgeCount, 0);
+});
+
+test('16. Speed Kicking: Pukulan=1, Badan=1, Kepala=2, Putar=2 defaults & calculation', () => {
+  // Default config
+  const defaultCfg = resolveSpeedKickPointConfig(BASE_SETTINGS);
+  assert.deepEqual(defaultCfg, {
+    punchPoint: 1,
+    bodyPoint: 1,
+    headPoint: 2,
+    spinHeadPoint: 2,
+  });
+
+  // Legacy pre-punch stored settings (head=3, spin=4, no speed_kick_punch_point) upgrade cleanly
+  // even when merged against BASE_SETTINGS that already includes speed_kick_punch_point
+  const rawLegacySnapshot: Partial<TournamentSettings> = {
+    name: 'Live Tournament',
+    speed_kick_body_point: 1,
+    speed_kick_head_point: 3,
+    speed_kick_spin_head_point: 4,
+  };
+  const upgraded = mergeTournamentSettingsWithDefaults(BASE_SETTINGS, rawLegacySnapshot);
+  assert.equal(upgraded.speed_kick_punch_point, 1);
+  assert.equal(upgraded.speed_kick_body_point, 1);
+  assert.equal(upgraded.speed_kick_head_point, 2);
+  assert.equal(upgraded.speed_kick_spin_head_point, 2);
+
+  // Explicit custom config after punch field exists is preserved
+  const customCfg = resolveSpeedKickPointConfig({
+    ...BASE_SETTINGS,
+    speed_kick_punch_point: 1.5,
+    speed_kick_body_point: 1,
+    speed_kick_head_point: 3,
+    speed_kick_spin_head_point: 4,
+  });
+  assert.deepEqual(customCfg, {
+    punchPoint: 1.5,
+    bodyPoint: 1,
+    headPoint: 3,
+    spinHeadPoint: 4,
+  });
+
+  // Calculation with all 4 strike types (3*1 + 4*1 + 5*2 + 2*2 = 21.0, 14 strikes)
+  const calc = calculateSpeedKickJudgePoints(
+    { punches: 3, body_kicks: 4, head_kicks: 5, spin_head_kicks: 2 },
+    BASE_SETTINGS
+  );
+  assert.equal(calc.punches, 3);
+  assert.equal(calc.total_strikes, 14);
+  assert.equal(calc.total_points, 21);
+
+  // Legacy match count without punches field safely treats punches as 0
+  const legacyCalc = calculateSpeedKickJudgePoints(
+    { body_kicks: 5, head_kicks: 2, spin_head_kicks: 1 },
+    BASE_SETTINGS
+  );
+  assert.equal(legacyCalc.punches, 0);
+  assert.equal(legacyCalc.total_strikes, 8);
+  assert.equal(legacyCalc.total_points, 11);
+});
+
 
 
 

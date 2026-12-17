@@ -140,6 +140,7 @@ service cloud.firestore {
         && data.judges_per_session is int && (data.judges_per_session == 3 || data.judges_per_session == 5)
         && data.has_backup_judge is bool
         && data.forms_count is int && (data.forms_count == 1 || data.forms_count == 2)
+        && isValidOptionalNumber(data, 'speed_kick_punch_point', 0, 20)
         && data.speed_kick_body_point is number && data.speed_kick_body_point >= 0 && data.speed_kick_body_point <= 20
         && data.speed_kick_head_point is number && data.speed_kick_head_point >= 0 && data.speed_kick_head_point <= 20
         && data.speed_kick_spin_head_point is number && data.speed_kick_spin_head_point >= 0 && data.speed_kick_spin_head_point <= 20
@@ -468,7 +469,7 @@ service cloud.firestore {
         ])
         && incoming().keys().hasOnly([
           'id', 'name', 'arena_count', 'arena_names', 'judges_per_session',
-          'has_backup_judge', 'forms_count', 'speed_kick_body_point',
+          'has_backup_judge', 'forms_count', 'speed_kick_punch_point', 'speed_kick_body_point',
           'speed_kick_head_point', 'speed_kick_spin_head_point',
           'minor_deduction', 'major_deduction', 'gamjeom_penalty',
           'accuracy_base', 'presentation_max', 'presentation_component_min',
@@ -488,7 +489,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'arena_count', 'arena_names', 'judges_per_session',
-          'has_backup_judge', 'forms_count', 'speed_kick_body_point',
+          'has_backup_judge', 'forms_count', 'speed_kick_punch_point', 'speed_kick_body_point',
           'speed_kick_head_point', 'speed_kick_spin_head_point',
           'minor_deduction', 'major_deduction', 'gamjeom_penalty',
           'accuracy_base', 'presentation_max', 'presentation_component_min',

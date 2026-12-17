@@ -2379,14 +2379,34 @@ function AdminContent() {
                 {/* Speed Kick Parameters */}
                 <div className="p-4 bg-amber-50/50 rounded-2xl border border-amber-200 space-y-3">
                   <h4 className="text-xs font-black text-amber-900 uppercase">Parameter Poin Speed Kicking On Target:</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Poin Pukulan (Punch)</label>
+                      <Input 
+                        type="number" 
+                        step="0.5"
+                        min="0"
+                        max="20"
+                        value={settingsForm.speed_kick_punch_point ?? 1} 
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          setSettingsForm({ ...settingsForm, speed_kick_punch_point: Number.isFinite(val) ? val : 0 });
+                        }} 
+                        className="text-xs"
+                      />
+                    </div>
                     <div>
                       <label className="block text-xs font-semibold text-gray-700 mb-1">Poin Tendangan Badan (Momtong)</label>
                       <Input 
                         type="number" 
-                        step="0.5" 
+                        step="0.5"
+                        min="0"
+                        max="20"
                         value={settingsForm.speed_kick_body_point} 
-                        onChange={e => setSettingsForm({ ...settingsForm, speed_kick_body_point: parseFloat(e.target.value) })} 
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          setSettingsForm({ ...settingsForm, speed_kick_body_point: Number.isFinite(val) ? val : 0 });
+                        }} 
                         className="text-xs"
                       />
                     </div>
@@ -2394,9 +2414,14 @@ function AdminContent() {
                       <label className="block text-xs font-semibold text-gray-700 mb-1">Poin Tendangan Kepala (Eolgul)</label>
                       <Input 
                         type="number" 
-                        step="0.5" 
+                        step="0.5"
+                        min="0"
+                        max="20"
                         value={settingsForm.speed_kick_head_point} 
-                        onChange={e => setSettingsForm({ ...settingsForm, speed_kick_head_point: parseFloat(e.target.value) })} 
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          setSettingsForm({ ...settingsForm, speed_kick_head_point: Number.isFinite(val) ? val : 0 });
+                        }} 
                         className="text-xs"
                       />
                     </div>
@@ -2404,9 +2429,14 @@ function AdminContent() {
                       <label className="block text-xs font-semibold text-gray-700 mb-1">Poin Kepala Putar (Dwi Chagi)</label>
                       <Input 
                         type="number" 
-                        step="0.5" 
+                        step="0.5"
+                        min="0"
+                        max="20"
                         value={settingsForm.speed_kick_spin_head_point} 
-                        onChange={e => setSettingsForm({ ...settingsForm, speed_kick_spin_head_point: parseFloat(e.target.value) })} 
+                        onChange={e => {
+                          const val = parseFloat(e.target.value);
+                          setSettingsForm({ ...settingsForm, speed_kick_spin_head_point: Number.isFinite(val) ? val : 0 });
+                        }} 
                         className="text-xs"
                       />
                     </div>

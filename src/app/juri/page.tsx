@@ -14,7 +14,9 @@ import {
   Database,
   ArrowLeft,
   LogOut,
+  Tv,
 } from 'lucide-react';
+import { MiniMediaPreview } from '@/components/shared/mini-media-preview';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -37,9 +39,12 @@ import { dbService } from '@/lib/db-service';
 import { clearAllSessions, getRoleSession, setRoleSession } from '@/lib/session';
 import { Match, TournamentSettings } from '@/types/database';
 import {
+  calculateSpeedKickJudgePoints,
   getRequiredFormsCount,
   resolveJudgeScoringMode,
   resolveJudgeVideoConfig,
+  resolveSpeedKickPointConfig,
+  isFreestyleMatch,
 } from '@/lib/bracket-logic';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
@@ -161,6 +166,7 @@ export default function JudgeStationPage() {
   const [judgePosition, setJudgePosition] = useState<string>('J1');
   const [judgeName, setJudgeName] = useState<string>('Juri');
   const [activeFormTab, setActiveFormTab] = useState<1 | 2>(1);
+  const [miniMediaOpen, setMiniMediaOpen] = useState(false);
   const autoReconnectAttemptedRef = useRef(false);
   
   const [settings, setSettings] = useState<TournamentSettings>(dbService.getSettings());
@@ -196,6 +202,7 @@ export default function JudgeStationPage() {
   const [history2, setHistory2] = useState<string[]>([]);
 
   // Speed Kick State
+  const [punches, setPunches] = useState<number>(0);
   const [bodyKicks, setBodyKicks] = useState<number>(0);
   const [headKicks, setHeadKicks] = useState<number>(0);
   const [spinHeadKicks, setSpinHeadKicks] = useState<number>(0);
@@ -372,11 +379,13 @@ export default function JudgeStationPage() {
           }
 
           if (existingSpeedKick) {
-            setBodyKicks(existingSpeedKick.body_kicks);
-            setHeadKicks(existingSpeedKick.head_kicks);
-            setSpinHeadKicks(existingSpeedKick.spin_head_kicks);
+            setPunches(existingSpeedKick.punches ?? 0);
+            setBodyKicks(existingSpeedKick.body_kicks ?? 0);
+            setHeadKicks(existingSpeedKick.head_kicks ?? 0);
+            setSpinHeadKicks(existingSpeedKick.spin_head_kicks ?? 0);
             setSpeedKickHistory([]);
           } else {
+            setPunches(0);
             setBodyKicks(0);
             setHeadKicks(0);
             setSpinHeadKicks(0);
@@ -410,6 +419,7 @@ export default function JudgeStationPage() {
                   setHasEvaluatedForm2(Boolean(parsed.hasEvaluatedForm2));
                 }
                 if (!existingSpeedKick && parsed.speedKick) {
+                  setPunches(parsed.speedKick.punches ?? 0);
                   setBodyKicks(parsed.speedKick.bodyKicks ?? 0);
                   setHeadKicks(parsed.speedKick.headKicks ?? 0);
                   setSpinHeadKicks(parsed.speedKick.spinHeadKicks ?? 0);
@@ -506,12 +516,21 @@ export default function JudgeStationPage() {
       : Math.round(((form1Score + form2Score) / 2 + Number.EPSILON) * 1000) / 1000;
 
   // Speed Kick calculation from settings
-  const bodyPoint = settings.speed_kick_body_point || 1.0;
-  const headPoint = settings.speed_kick_head_point || 3.0;
-  const spinHeadPoint = settings.speed_kick_spin_head_point || 4.0;
-  const speedKickTotal =
-    Math.round((bodyKicks * bodyPoint + headKicks * headPoint + spinHeadKicks * spinHeadPoint + Number.EPSILON) * 10) /
-    10;
+  const speedKickConfig = resolveSpeedKickPointConfig(settings);
+  const punchPoint = speedKickConfig.punchPoint;
+  const bodyPoint = speedKickConfig.bodyPoint;
+  const headPoint = speedKickConfig.headPoint;
+  const spinHeadPoint = speedKickConfig.spinHeadPoint;
+  const speedKickSummary = calculateSpeedKickJudgePoints(
+    {
+      punches,
+      body_kicks: bodyKicks,
+      head_kicks: headKicks,
+      spin_head_kicks: spinHeadKicks,
+    },
+    settings
+  );
+  const speedKickTotal = speedKickSummary.total_points;
 
   const computeAccuracyFromCounts = useCallback(
     (mCount: number, majCount: number) =>
@@ -607,17 +626,21 @@ export default function JudgeStationPage() {
 
       if (mode === 'speed_kick') {
         if (e.key === '1') {
+          setPunches(prev => prev + 1);
+          setSpeedKickHistory(prev => [...prev, 'punch']);
+        } else if (e.key === '2') {
           setBodyKicks(prev => prev + 1);
           setSpeedKickHistory(prev => [...prev, 'body']);
-        } else if (e.key === '2') {
+        } else if (e.key === '3') {
           setHeadKicks(prev => prev + 1);
           setSpeedKickHistory(prev => [...prev, 'head']);
-        } else if (e.key === '3') {
+        } else if (e.key === '4') {
           setSpinHeadKicks(prev => prev + 1);
           setSpeedKickHistory(prev => [...prev, 'spin']);
         } else if (e.key === 'Backspace') {
           if (speedKickHistory.length > 0) {
             const last = speedKickHistory[speedKickHistory.length - 1];
+            if (last === 'punch') setPunches(p => Math.max(0, p - 1));
             if (last === 'body') setBodyKicks(p => Math.max(0, p - 1));
             if (last === 'head') setHeadKicks(p => Math.max(0, p - 1));
             if (last === 'spin') setSpinHeadKicks(p => Math.max(0, p - 1));
@@ -674,7 +697,7 @@ export default function JudgeStationPage() {
           form1: { accuracy: accuracy1, minorCount: minorCount1, majorCount: majorCount1, speedPower: speedPower1, rhythmTempo: rhythmTempo1, expression: expression1, gamjeomCount: gamjeomCount1 },
           form2: { accuracy: accuracy2, minorCount: minorCount2, majorCount: majorCount2, speedPower: speedPower2, rhythmTempo: rhythmTempo2, expression: expression2, gamjeomCount: gamjeomCount2 },
           hasEvaluatedForm2,
-          speedKick: { bodyKicks, headKicks, spinHeadKicks },
+          speedKick: { punches, bodyKicks, headKicks, spinHeadKicks },
           savedAt: new Date().toISOString(),
         };
         localStorage.setItem(draftKey, JSON.stringify(draft));
@@ -683,7 +706,7 @@ export default function JudgeStationPage() {
     return () => clearTimeout(timeout);
   }, [accuracy1, minorCount1, majorCount1, speedPower1, rhythmTempo1, expression1, gamjeomCount1,
       accuracy2, minorCount2, majorCount2, speedPower2, rhythmTempo2, expression2, gamjeomCount2,
-      bodyKicks, headKicks, spinHeadKicks, hasEvaluatedForm2,
+      punches, bodyKicks, headKicks, spinHeadKicks, hasEvaluatedForm2,
       isSubmitted, activeMatch, judgePosition]);
 
   // Submit Final Score to Database (Single Atomic Transaction)
@@ -774,6 +797,7 @@ export default function JudgeStationPage() {
           judge_id: judgePosition,
           judge_position: judgePosition,
           judge_name: judgeName,
+          punches,
           body_kicks: bodyKicks,
           head_kicks: headKicks,
           spin_head_kicks: spinHeadKicks,
@@ -1004,6 +1028,18 @@ export default function JudgeStationPage() {
               <span className="hidden sm:inline">Login Kode Juri</span>
             </Link>
           )}
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setMiniMediaOpen(true)}
+            className="h-7 px-2.5 text-[11px] font-bold border-slate-300 text-slate-700 bg-white hover:bg-slate-50 flex items-center gap-1.5 shrink-0"
+            title="Lihat Tampilan Media Live"
+          >
+            <Tv className="h-3.5 w-3.5 text-[#C8102E]" />
+            <span className="hidden sm:inline">Tampilan Media</span>
+          </Button>
 
           <button
             type="button"
@@ -1364,7 +1400,7 @@ export default function JudgeStationPage() {
                     Speed Kicking
                   </span>
                   <span className="text-[10px] text-slate-500 hidden sm:inline">
-                    · [1] Badan · [2] Kepala · [3] Putar · [Backspace] Undo
+                    · [1] Pukulan · [2] Badan · [3] Kepala · [4] Putar · [Backspace] Undo
                   </span>
                 </div>
                 <button
@@ -1373,6 +1409,7 @@ export default function JudgeStationPage() {
                   onClick={() => {
                     if (speedKickHistory.length > 0) {
                       const last = speedKickHistory[speedKickHistory.length - 1];
+                      if (last === 'punch') setPunches(p => Math.max(0, p - 1));
                       if (last === 'body') setBodyKicks(p => Math.max(0, p - 1));
                       if (last === 'head') setHeadKicks(p => Math.max(0, p - 1));
                       if (last === 'spin') setSpinHeadKicks(p => Math.max(0, p - 1));
@@ -1386,7 +1423,23 @@ export default function JudgeStationPage() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  disabled={isSubmitted}
+                  onClick={() => {
+                    setPunches(p => p + 1);
+                    setSpeedKickHistory(p => [...p, 'punch']);
+                  }}
+                  className="h-16 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg px-2.5 py-1.5 flex items-center justify-between cursor-pointer active:scale-[0.98] disabled:opacity-45"
+                >
+                  <div className="text-left">
+                    <div className="text-[10px] font-black text-emerald-700">+{punchPoint.toFixed(1)} PTS [1]</div>
+                    <div className="text-[11px] font-black text-emerald-900 uppercase">Pukulan</div>
+                  </div>
+                  <span className="text-2xl font-black font-mono tabular-nums text-emerald-950 leading-none">{punches}</span>
+                </button>
+
                 <button
                   type="button"
                   disabled={isSubmitted}
@@ -1397,7 +1450,7 @@ export default function JudgeStationPage() {
                   className="h-16 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded-lg px-2.5 py-1.5 flex items-center justify-between cursor-pointer active:scale-[0.98] disabled:opacity-45"
                 >
                   <div className="text-left">
-                    <div className="text-[10px] font-black text-blue-700">+{bodyPoint.toFixed(1)} PTS [1]</div>
+                    <div className="text-[10px] font-black text-blue-700">+{bodyPoint.toFixed(1)} PTS [2]</div>
                     <div className="text-[11px] font-black text-blue-900 uppercase">Badan</div>
                   </div>
                   <span className="text-2xl font-black font-mono tabular-nums text-blue-950 leading-none">{bodyKicks}</span>
@@ -1413,7 +1466,7 @@ export default function JudgeStationPage() {
                   className="h-16 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg px-2.5 py-1.5 flex items-center justify-between cursor-pointer active:scale-[0.98] disabled:opacity-45"
                 >
                   <div className="text-left">
-                    <div className="text-[10px] font-black text-amber-700">+{headPoint.toFixed(1)} PTS [2]</div>
+                    <div className="text-[10px] font-black text-amber-700">+{headPoint.toFixed(1)} PTS [3]</div>
                     <div className="text-[11px] font-black text-amber-900 uppercase">Kepala</div>
                   </div>
                   <span className="text-2xl font-black font-mono tabular-nums text-amber-950 leading-none">{headKicks}</span>
@@ -1429,7 +1482,7 @@ export default function JudgeStationPage() {
                   className="h-16 bg-red-50 hover:bg-red-100 border border-red-300 rounded-lg px-2.5 py-1.5 flex items-center justify-between cursor-pointer active:scale-[0.98] disabled:opacity-45"
                 >
                   <div className="text-left">
-                    <div className="text-[10px] font-black text-[#C8102E]">+{spinHeadPoint.toFixed(1)} PTS [3]</div>
+                    <div className="text-[10px] font-black text-[#C8102E]">+{spinHeadPoint.toFixed(1)} PTS [4]</div>
                     <div className="text-[11px] font-black text-red-900 uppercase">Putar</div>
                   </div>
                   <span className="text-2xl font-black font-mono tabular-nums text-red-950 leading-none">{spinHeadKicks}</span>
@@ -1442,7 +1495,7 @@ export default function JudgeStationPage() {
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Poin</div>
                   <div className="text-[10px] text-slate-400 font-mono tabular-nums">
-                    {bodyKicks + headKicks + spinHeadKicks} tendangan
+                    {speedKickSummary.total_strikes} serangan
                   </div>
                 </div>
                 <div className="text-2xl font-black font-mono tabular-nums text-white leading-none">
@@ -1456,6 +1509,27 @@ export default function JudgeStationPage() {
           </div>
         )}
       </section>
+
+      <Dialog open={miniMediaOpen} onOpenChange={setMiniMediaOpen}>
+        <DialogContent className="max-w-md bg-black text-white p-4 rounded-2xl border border-neutral-800">
+          <DialogHeader>
+            <DialogTitle className="text-white text-xs font-bold uppercase">
+              Tampilan Media · Lapangan {selectedArena}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="w-full h-72">
+            <MiniMediaPreview
+              selectedArena={selectedArena}
+              currentMatch={activeMatch}
+              activeAthlete={activeAthlete}
+              settings={settings}
+              arenaRoster={dbService.getArenaRoster(selectedArena)}
+              judgesList={dbService.getJudges()}
+              hasCloudJudgesData={dbService.hasCloudJudges()}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

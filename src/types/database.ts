@@ -16,9 +16,10 @@ export interface TournamentSettings {
   judges_per_session: number; // 3 or 5 (default 3)
   has_backup_judge: boolean; // default true (+1)
   forms_count: number; // 1 or 2 (default 2)
+  speed_kick_punch_point?: number; // default 1.0
   speed_kick_body_point: number; // default 1.0
-  speed_kick_head_point: number; // default 3.0
-  speed_kick_spin_head_point: number; // default 4.0
+  speed_kick_head_point: number; // default 2.0
+  speed_kick_spin_head_point: number; // default 2.0
   minor_deduction: number; // default 0.10
   major_deduction: number; // default 0.30
   gamjeom_penalty: number; // default 0.30
@@ -143,6 +144,7 @@ export interface SpeedKickScoreDetail {
   judge_id: string;
   judge_position: string;
   judge_name: string;
+  punches?: number;
   body_kicks: number;
   head_kicks: number;
   spin_head_kicks: number;
