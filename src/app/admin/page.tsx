@@ -7,9 +7,9 @@ import {
   Trophy, Users, Calendar, Shield, Settings, 
   Database, PlaySquare, CheckCircle, XCircle, AlertTriangle, 
   RotateCcw, Download, Plus, Trash2, Edit, Save, RefreshCw,
-  Video, Eye, Filter, ArrowRight, UserCheck, UserX, Award, Activity,
+  Video, Eye, Filter, ArrowRight, ArrowUp, ArrowDown, UserCheck, UserX, Award, Activity,
   GitBranch, Monitor, BarChart3, Search, Play, Pause, Clock, ExternalLink,
-  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus, Zap
+  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus, Zap, SlidersHorizontal, ListOrdered
 } from 'lucide-react';
 import { AdminLayout } from '@/components/shared/admin-layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -47,9 +47,11 @@ import {
   resolveJudgeVideoConfig,
   POOMSAE_TAEGEUK_SUGGESTIONS,
   resolveAthletePoomsaeNames,
+  buildManualPemulaDrawingPayload,
   type PrestasiBracketClass,
   type PemulaBracketClass,
   type PemulaPoolGroup,
+  type ManualPoolDraftItem,
   type SpeedKickBracketClass,
   type SpeedKickPoolGroup,
   type PoomsaeStyle,
@@ -102,6 +104,9 @@ function AdminContent() {
     | null
   >(null);
   const [isResettingPemulaDrawing, setIsResettingPemulaDrawing] = useState(false);
+  const [manualPlotTargetClass, setManualPlotTargetClass] = useState<PemulaBracketClass | null>(null);
+  const [manualPlotDraftPools, setManualPlotDraftPools] = useState<ManualPoolDraftItem[]>([]);
+  const [isSavingManualPlot, setIsSavingManualPlot] = useState(false);
 
   // Dedicated Bagan Speed Kicking states (same pool concept as Bagan Pemula)
   const [speedKickPoolSize, setSpeedKickPoolSize] = useState<3 | 4>(3);
@@ -1010,6 +1015,8 @@ function AdminContent() {
         gender: cls.gender,
         age_group: cls.ageGroup,
         ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+        pool_assignments: null,
+        is_manual_plot: false,
         drawn_at: new Date().toISOString(),
         drawn_by: drawnBy,
         draw_count: (cls.drawCount || 0) + 1,
@@ -1047,6 +1054,8 @@ function AdminContent() {
           gender: cls.gender,
           age_group: cls.ageGroup,
           ordered_athlete_ids: drawnAthletes.map((a) => a.id),
+          pool_assignments: null,
+          is_manual_plot: false,
           drawn_at: nowIso,
           drawn_by: drawnBy,
           draw_count: (cls.drawCount || 0) + 1,
@@ -1082,6 +1091,149 @@ function AdminContent() {
       setResetPemulaDrawingTarget(null);
     } finally {
       setIsResettingPemulaDrawing(false);
+    }
+  };
+
+  // Open Ploting Manual editor modal for a Pemula class
+  const handleOpenManualPlotPemula = (cls: PemulaBracketClass) => {
+    const initialPools: ManualPoolDraftItem[] =
+      cls.pools.length > 0
+        ? cls.pools.map((p) => ({
+            poolCode: p.poolCode,
+            athleteIds: p.athletes.map((a) => a.id),
+          }))
+        : [{ poolCode: 'Pool A', athleteIds: cls.athletes.map((a) => a.id) }];
+    setManualPlotDraftPools(initialPools);
+    setManualPlotTargetClass(cls);
+  };
+
+  const handleManualPlotMoveOrder = (poolIdx: number, athleteIdx: number, direction: -1 | 1) => {
+    setManualPlotDraftPools((prev) =>
+      prev.map((pool, idx) => {
+        if (idx !== poolIdx) return pool;
+        const targetIdx = athleteIdx + direction;
+        if (targetIdx < 0 || targetIdx >= pool.athleteIds.length) return pool;
+        const nextIds = [...pool.athleteIds];
+        const [moved] = nextIds.splice(athleteIdx, 1);
+        nextIds.splice(targetIdx, 0, moved);
+        return { ...pool, athleteIds: nextIds };
+      })
+    );
+  };
+
+  const handleManualPlotMovePool = (fromPoolIdx: number, athleteId: string, toPoolCode: string) => {
+    setManualPlotDraftPools((prev) =>
+      prev.map((pool, idx) => {
+        if (idx === fromPoolIdx && pool.poolCode === toPoolCode) return pool;
+        if (idx === fromPoolIdx) {
+          return { ...pool, athleteIds: pool.athleteIds.filter((id) => id !== athleteId) };
+        }
+        if (pool.poolCode === toPoolCode) {
+          return {
+            ...pool,
+            athleteIds: pool.athleteIds.includes(athleteId)
+              ? pool.athleteIds
+              : [...pool.athleteIds, athleteId],
+          };
+        }
+        return pool;
+      })
+    );
+  };
+
+  const handleManualPlotAddPool = () => {
+    setManualPlotDraftPools((prev) => {
+      const usedCodes = new Set(prev.map((p) => p.poolCode.trim().toLowerCase()));
+      const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      let nextCode = '';
+      for (let i = 0; i < letters.length; i++) {
+        const candidate = `Pool ${letters[i]}`;
+        if (!usedCodes.has(candidate.toLowerCase())) {
+          nextCode = candidate;
+          break;
+        }
+      }
+      if (!nextCode) {
+        let num = prev.length + 1;
+        while (usedCodes.has(`pool ${num}`)) num += 1;
+        nextCode = `Pool ${num}`;
+      }
+      return [...prev, { poolCode: nextCode, athleteIds: [] }];
+    });
+  };
+
+  const handleManualPlotRemovePool = (poolIdx: number) => {
+    setManualPlotDraftPools((prev) => {
+      if (prev.length <= 1) return prev;
+      const target = prev[poolIdx];
+      if (!target || target.athleteIds.length > 0) return prev;
+      return prev.filter((_, idx) => idx !== poolIdx);
+    });
+  };
+
+  const handleManualPlotQuickSplit = (mode: 3 | 4 | 'AZ') => {
+    if (!manualPlotTargetClass) return;
+    const byId = new Map(manualPlotTargetClass.athletes.map((a) => [a.id, a]));
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let orderedIds: string[];
+    const chunkSize = mode === 'AZ' ? pemulaPoolSize : mode;
+
+    if (mode === 'AZ') {
+      orderedIds = [...manualPlotTargetClass.athletes]
+        .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }))
+        .map((a) => a.id);
+    } else {
+      const flattened = manualPlotDraftPools.flatMap((p) => p.athleteIds);
+      const seen = new Set(flattened);
+      const missing = manualPlotTargetClass.athletes
+        .filter((a) => !seen.has(a.id))
+        .map((a) => a.id);
+      orderedIds = [...flattened.filter((id) => byId.has(id)), ...missing];
+    }
+
+    const nextPools: ManualPoolDraftItem[] = [];
+    for (let i = 0; i < orderedIds.length; i += chunkSize) {
+      const chunk = orderedIds.slice(i, i + chunkSize);
+      if (chunk.length === 1 && nextPools.length > 0) {
+        nextPools[nextPools.length - 1].athleteIds.push(...chunk);
+      } else {
+        const idx = nextPools.length;
+        const suffix = idx < letters.length ? letters[idx] : String(idx + 1);
+        nextPools.push({
+          poolCode: `Pool ${suffix}`,
+          athleteIds: chunk,
+        });
+      }
+    }
+    if (nextPools.length === 0) {
+      nextPools.push({ poolCode: 'Pool A', athleteIds: [] });
+    }
+    setManualPlotDraftPools(nextPools);
+  };
+
+  const handleSaveManualPemulaPlot = async () => {
+    if (!manualPlotTargetClass) return;
+    setIsSavingManualPlot(true);
+    try {
+      const drawnBy =
+        staffSession?.name || firebaseUser?.displayName || firebaseUser?.email || 'Admin (Ploting Manual)';
+      const payload = buildManualPemulaDrawingPayload({
+        cls: manualPlotTargetClass,
+        pools: manualPlotDraftPools.filter((p) => p.athleteIds.length > 0),
+        drawnBy,
+      });
+      if (!payload) {
+        setAlertMessage('Tidak ada atlet yang dapat disimpan pada ploting manual.');
+        return;
+      }
+      await dbService.saveBracketDrawing(payload);
+      const activePoolsCount = manualPlotDraftPools.filter((p) => p.athleteIds.length > 0).length;
+      setAlertMessage(
+        `Ploting manual Bagan Pemula "${manualPlotTargetClass.className}" (${activePoolsCount} pool, ${payload.ordered_athlete_ids.length} atlet) berhasil disimpan.`
+      );
+      setManualPlotTargetClass(null);
+    } finally {
+      setIsSavingManualPlot(false);
     }
   };
 
@@ -4881,7 +5033,7 @@ function AdminContent() {
                       Bagan Pemula / Festival
                     </CardTitle>
                     <CardDescription className="text-xs mt-0.5">
-                      Atlet Poomsae Pemula dikelompokkan berdasarkan <strong>Jenis Kelamin (Gender)</strong> dan <strong>Kelompok Umur</strong>, lalu dibagi otomatis ke dalam <strong>Pool ({pemulaPoolSize} atlet per pool)</strong> agar setiap peserta berhak memperoleh medali (Emas, Perak, Perunggu).
+                      Atlet Poomsae Pemula dikelompokkan berdasarkan <strong>Jenis Kelamin (Gender)</strong> dan <strong>Kelompok Umur</strong>, lalu dibagi ke dalam <strong>Pool ({pemulaPoolSize} atlet per pool)</strong> secara otomatis atau melalui <strong>Ploting Manual</strong> / import Excel (kolom <code>Pool</code> &amp; <code>Urutan</code>).
                     </CardDescription>
                   </div>
 
@@ -5170,7 +5322,11 @@ function AdminContent() {
                                         <Badge variant="outline" className="text-[10px] font-black bg-white border-slate-300 text-slate-800">
                                           {cls.pools.length} Pool • {cls.athletes.length} Atlet
                                         </Badge>
-                                        {cls.isDrawn ? (
+                                        {cls.isManualPlot ? (
+                                          <Badge variant="outline" className="text-[10px] font-black bg-indigo-50 text-indigo-800 border-indigo-300">
+                                            ✓ Ploting Manual (#{cls.drawCount})
+                                          </Badge>
+                                        ) : cls.isDrawn ? (
                                           <Badge variant="outline" className="text-[10px] font-black bg-emerald-50 text-emerald-800 border-emerald-300">
                                             ✓ Sudah Drawing (#{cls.drawCount})
                                           </Badge>
@@ -5196,15 +5352,27 @@ function AdminContent() {
                                       </div>
                                       {cls.isDrawn && cls.drawnAt && (
                                         <div className="text-[10px] text-slate-600 font-medium">
-                                          Diundi pada {new Date(cls.drawnAt).toLocaleString('id-ID')}
+                                          {cls.isManualPlot ? 'Diplot manual' : 'Diundi'} pada {new Date(cls.drawnAt).toLocaleString('id-ID')}
                                           {cls.drawnBy ? ` oleh ${cls.drawnBy}` : ''}
-                                          {cls.hasUndrawnAthletes ? ' • Ada atlet baru belum masuk undian!' : ''}
+                                          {cls.hasUndrawnAthletes ? ' • Ada atlet baru belum masuk undian/ploting!' : ''}
                                         </div>
                                       )}
                                     </div>
 
                                     {/* Per-Class Controls */}
                                     <div className="flex flex-wrap items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={isDrawingThis || isDrawingAllPemula || isResettingPemulaDrawing}
+                                        onClick={() => handleOpenManualPlotPemula(cls)}
+                                        className="h-8 px-3 text-xs font-black border-indigo-300 text-indigo-800 bg-indigo-50 hover:bg-indigo-100"
+                                      >
+                                        <SlidersHorizontal className="w-3.5 h-3.5 mr-1.5" />
+                                        {cls.isManualPlot ? 'Edit Ploting' : 'Ploting Manual'}
+                                      </Button>
+
                                       <Button
                                         type="button"
                                         size="sm"
@@ -5369,9 +5537,11 @@ function AdminContent() {
                                                       className={`w-6 h-6 rounded-md border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${
                                                         standing?.isScored
                                                           ? 'bg-emerald-600 text-white border-emerald-700'
-                                                          : cls.isDrawn
-                                                            ? 'bg-slate-800 text-white border-slate-900'
-                                                            : 'bg-white text-gray-700 border-gray-300'
+                                                          : cls.isManualPlot
+                                                            ? 'bg-indigo-700 text-white border-indigo-800'
+                                                            : cls.isDrawn
+                                                              ? 'bg-slate-800 text-white border-slate-900'
+                                                              : 'bg-white text-gray-700 border-gray-300'
                                                       }`}
                                                     >
                                                       {standing?.isScored ? '✓' : aIdx + 1}
@@ -5501,6 +5671,222 @@ function AdminContent() {
                   >
                     <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${isResettingPemulaDrawing ? 'animate-spin' : ''}`} />
                     {isResettingPemulaDrawing ? 'Mereset Drawing...' : 'Ya, Batalkan Drawing'}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            {/* Modal Editor Ploting Manual Bagan Pemula */}
+            <Dialog
+              open={manualPlotTargetClass !== null}
+              onOpenChange={(open) => {
+                if (!open && !isSavingManualPlot) setManualPlotTargetClass(null);
+              }}
+            >
+              <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-indigo-900">
+                    <SlidersHorizontal className="w-5 h-5 text-indigo-600" />
+                    Ploting Manual Bagan Pemula • {manualPlotTargetClass?.className}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-gray-600 pt-1">
+                    Atur pemindahan atlet antar Pool dan urutan tampil di setiap Pool sesuai susunan Excel atau keputusan Technical Meeting. Susunan manual ini langsung berlaku pada jadwal dan tampilan Bagan Pemula.
+                  </DialogDescription>
+                </DialogHeader>
+
+                {manualPlotTargetClass && (() => {
+                  const athleteById = new Map(manualPlotTargetClass.athletes.map((a) => [a.id, a]));
+                  const nonEmptyPoolCount = manualPlotDraftPools.filter((p) => p.athleteIds.length > 0).length;
+                  const poolOptions = manualPlotDraftPools.map((p) => p.poolCode);
+
+                  return (
+                    <div className="space-y-4">
+                      {/* Quick Actions & Template Bar */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-black text-indigo-950 mr-1">
+                            Template Cepat:
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleManualPlotQuickSplit(3)}
+                            className="h-7 px-2.5 text-[11px] font-bold bg-white border-indigo-300 text-indigo-800 hover:bg-indigo-100"
+                          >
+                            Bagi 3 / Pool
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleManualPlotQuickSplit(4)}
+                            className="h-7 px-2.5 text-[11px] font-bold bg-white border-indigo-300 text-indigo-800 hover:bg-indigo-100"
+                          >
+                            Bagi 4 / Pool
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleManualPlotQuickSplit('AZ')}
+                            className="h-7 px-2.5 text-[11px] font-bold bg-white border-slate-300 text-slate-700 hover:bg-slate-100"
+                          >
+                            <ListOrdered className="w-3 h-3 mr-1" />
+                            Urutkan A–Z
+                          </Button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline" className="text-[11px] font-black bg-white border-indigo-300 text-indigo-800">
+                            {nonEmptyPoolCount} Pool Aktif • {manualPlotTargetClass.athletes.length} Atlet
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={handleManualPlotAddPool}
+                            className="h-7 px-2.5 text-[11px] font-black bg-indigo-700 hover:bg-indigo-800 text-white"
+                          >
+                            <Plus className="w-3.5 h-3.5 mr-1" />
+                            Tambah Pool
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Pool Editor Grid */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        {manualPlotDraftPools.map((pool, poolIdx) => (
+                          <div
+                            key={`${pool.poolCode}-${poolIdx}`}
+                            className="rounded-xl border-2 border-indigo-200 bg-white overflow-hidden flex flex-col shadow-xs"
+                          >
+                            <div className="px-3 py-2 bg-indigo-100/80 border-b border-indigo-200 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="font-black text-xs text-indigo-950">
+                                  {pool.poolCode}
+                                </span>
+                                <Badge variant="outline" className="text-[10px] font-black bg-white border-indigo-300 text-indigo-800">
+                                  {pool.athleteIds.length} Atlet
+                                </Badge>
+                              </div>
+                              {pool.athleteIds.length === 0 && manualPlotDraftPools.length > 1 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => handleManualPlotRemovePool(poolIdx)}
+                                  className="h-6 px-2 text-[10px] font-bold border-rose-300 text-rose-700 bg-white hover:bg-rose-50"
+                                >
+                                  <Trash2 className="w-3 h-3 mr-1" />
+                                  Hapus Pool
+                                </Button>
+                              )}
+                            </div>
+
+                            {pool.athleteIds.length === 0 ? (
+                              <div className="p-5 text-center text-[11px] text-gray-400 italic">
+                                Pool masih kosong — pindahkan atlet dari pool lain melalui dropdown di kanan nama atlet.
+                              </div>
+                            ) : (
+                              <div className="divide-y divide-gray-200">
+                                {pool.athleteIds.map((athId, aIdx) => {
+                                  const ath = athleteById.get(athId);
+                                  if (!ath) return null;
+                                  return (
+                                    <div
+                                      key={ath.id}
+                                      className="px-3 py-2 flex items-center justify-between gap-2 bg-white hover:bg-indigo-50/30"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="w-6 h-6 rounded-md bg-indigo-700 text-white text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums">
+                                          {aIdx + 1}
+                                        </span>
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-bold text-gray-900 truncate">
+                                            {ath.name}
+                                            {ath.athlete2_name ? ` & ${ath.athlete2_name}` : ''}
+                                          </div>
+                                          <div className="text-[10px] text-gray-500 truncate">
+                                            {ath.contingent}
+                                            {ath.dan_level ? ` • ${ath.dan_level}` : ''}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <select
+                                          aria-label={`Pindahkan ${ath.name} ke pool`}
+                                          value={pool.poolCode}
+                                          onChange={(e) =>
+                                            handleManualPlotMovePool(poolIdx, ath.id, e.target.value)
+                                          }
+                                          className="h-7 rounded-md border border-indigo-300 bg-indigo-50/70 px-1.5 text-[11px] font-bold text-indigo-950"
+                                        >
+                                          {poolOptions.map((code) => (
+                                            <option key={code} value={code}>
+                                              {code}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={aIdx === 0}
+                                          onClick={() => handleManualPlotMoveOrder(poolIdx, aIdx, -1)}
+                                          className="h-7 w-7 p-0 border-gray-300"
+                                          title="Naikkan urutan"
+                                        >
+                                          <ArrowUp className="w-3.5 h-3.5" />
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={aIdx === pool.athleteIds.length - 1}
+                                          onClick={() => handleManualPlotMoveOrder(poolIdx, aIdx, 1)}
+                                          className="h-7 w-7 p-0 border-gray-300"
+                                          title="Turunkan urutan"
+                                        >
+                                          <ArrowDown className="w-3.5 h-3.5" />
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {manualPlotDraftPools.some((p) => p.athleteIds.length === 0) && (
+                        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                          Pool yang kosong otomatis diabaikan saat disimpan.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                <DialogFooter className="gap-2 sm:gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSavingManualPlot}
+                    onClick={() => setManualPlotTargetClass(null)}
+                    className="text-xs font-bold"
+                  >
+                    Batal
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isSavingManualPlot || !manualPlotTargetClass}
+                    onClick={() => void handleSaveManualPemulaPlot()}
+                    className="text-xs font-black bg-indigo-700 hover:bg-indigo-800 text-white"
+                  >
+                    <Save className="w-3.5 h-3.5 mr-1.5" />
+                    {isSavingManualPlot ? 'Menyimpan Ploting...' : 'Simpan Ploting Manual'}
                   </Button>
                 </DialogFooter>
               </DialogContent>

@@ -15,6 +15,11 @@ import { Badge } from '@/components/ui/badge';
 import { Athlete, BranchFilter, CategoryType, AthleteLevel, ParticipationType } from '@/types/database';
 import { dbService } from '@/lib/db-service';
 import {
+  buildExcelPemulaDrawings,
+  normalizePemulaPoolCode,
+  type ExcelPemulaPlotHint,
+} from '@/lib/bracket-logic';
+import {
   formatSpeedKickCategoryName,
   getSportBranch,
   isSpeedKickEntry,
@@ -214,7 +219,8 @@ function parseForm2StartSecondsInput(raw: string): number | null {
 export function parseWorkbookToAthletes(
   workbook: XLSX.WorkBook,
   selectedSheet: string,
-  fallbackBranch: DefaultBranch
+  fallbackBranch: DefaultBranch,
+  outPlotHints?: Record<string, ExcelPemulaPlotHint>
 ): Athlete[] {
   const sheetsToRead =
     selectedSheet === 'ALL' ? workbook.SheetNames : workbook.SheetNames.filter((n) => n === selectedSheet);
@@ -278,9 +284,11 @@ export function parseWorkbookToAthletes(
       const ageGroup =
         pickColumn(row, [
           'kelompok_usia',
+          'kelompok_umur',
           'usia',
           'umur',
           'kelas_usia',
+          'kelas_umur',
           'age_group',
           'divisi_usia',
         ]) || 'Senior';
@@ -404,9 +412,37 @@ export function parseWorkbookToAthletes(
           ? parseForm2StartSecondsInput(form2StartRaw)
           : null;
 
+      const poolRaw = pickColumn(row, [
+        'pool',
+        'pool_pemula',
+        'grup',
+        'grup_pemula',
+        'kelompok_pool',
+        'bagan_pool',
+      ]);
+      const orderRaw = pickColumn(row, [
+        'urutan',
+        'no_urut',
+        'urutan_tampil',
+        'urut',
+        'seed',
+        'order',
+        'no_tampil',
+      ]);
+      const parsedOrder = /^\d+$/.test(orderRaw) ? parseInt(orderRaw, 10) : undefined;
+
       const branchKey = isSpeedKick ? 'sk' : 'pm';
+      const athleteId = `ath-xls-${branchKey}-${timestamp}-s${sheetIdx}-r${rowIdx}`;
+
+      if (outPlotHints && !isSpeedKick && resolvedLevel === 'pemula' && (poolRaw || parsedOrder !== undefined)) {
+        outPlotHints[athleteId] = {
+          poolHint: poolRaw ? normalizePemulaPoolCode(poolRaw) : undefined,
+          orderHint: parsedOrder,
+        };
+      }
+
       athletes.push({
-        id: `ath-xls-${branchKey}-${timestamp}-s${sheetIdx}-r${rowIdx}`,
+        id: athleteId,
         name: name.slice(0, 120),
         athlete2_name: !isSpeedKick && resolvedParticipation === 'pair' && partner ? partner.slice(0, 120) : null,
         initials: name
@@ -463,6 +499,7 @@ export function ImportAthletesModal({
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [selectedSheet, setSelectedSheet] = useState<string>('ALL');
   const [parsedAthletes, setParsedAthletes] = useState<Athlete[]>([]);
+  const [excelPlotHints, setExcelPlotHints] = useState<Record<string, ExcelPemulaPlotHint>>({});
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
@@ -472,6 +509,7 @@ export function ImportAthletesModal({
     setSheetNames([]);
     setSelectedSheet('ALL');
     setParsedAthletes([]);
+    setExcelPlotHints({});
     setImportBranchFilter('all');
     setHideSkippedInPreview(false);
     setErrorMsg('');
@@ -499,6 +537,8 @@ export function ImportAthletesModal({
         Partisipasi: 'Individu',
         Taegeuk_1: 'Koryo',
         Taegeuk_2: 'Taegeuk 8 Jang',
+        Pool: '',
+        Urutan: '',
         Kontingen: 'Pengcab Bandung',
         Provinsi: 'Jawa Barat',
         Gender: 'Putra',
@@ -516,6 +556,8 @@ export function ImportAthletesModal({
         Partisipasi: 'Individu',
         Taegeuk_1: 'Taegeuk 2 Jang',
         Taegeuk_2: '',
+        Pool: 'Pool A',
+        Urutan: 1,
         Kontingen: 'Dojang Garuda',
         Provinsi: 'DKI Jakarta',
         Gender: 'Putra',
@@ -533,6 +575,8 @@ export function ImportAthletesModal({
         Partisipasi: 'Pair',
         Taegeuk_1: 'Freestyle Video 1',
         Taegeuk_2: 'Freestyle Video 2',
+        Pool: '',
+        Urutan: '',
         Kontingen: 'Dojang Nusantara',
         Provinsi: 'DI Yogyakarta',
         Gender: 'Campuran',
@@ -576,6 +620,8 @@ export function ImportAthletesModal({
       { wch: 13 },
       { wch: 18 },
       { wch: 18 },
+      { wch: 11 },
+      { wch: 9 },
       { wch: 22 },
       { wch: 16 },
       { wch: 12 },
@@ -623,7 +669,8 @@ export function ImportAthletesModal({
           return;
         }
 
-        const parsed = parseWorkbookToAthletes(wb, 'ALL', defaultBranch);
+        const hints: Record<string, ExcelPemulaPlotHint> = {};
+        const parsed = parseWorkbookToAthletes(wb, 'ALL', defaultBranch, hints);
         if (parsed.length === 0) {
           setErrorMsg(
             'Tidak ditemukan baris peserta yang valid. Pastikan ada kolom header "Nama" (atau "Nama_Atlet") pada baris pertama.'
@@ -636,6 +683,7 @@ export function ImportAthletesModal({
         setSheetNames(wb.SheetNames);
         setSelectedSheet('ALL');
         setParsedAthletes(parsed);
+        setExcelPlotHints(hints);
       } catch (err: unknown) {
         setErrorMsg(
           'Gagal membaca file Excel: ' + (err instanceof Error ? err.message : String(err))
@@ -668,8 +716,10 @@ export function ImportAthletesModal({
     setSelectedSheet(nextSheet);
     setDefaultBranch(nextBranch);
     if (!workbook) return;
-    const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch);
+    const hints: Record<string, ExcelPemulaPlotHint> = {};
+    const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch, hints);
     setParsedAthletes(parsed);
+    setExcelPlotHints(hints);
     if (parsed.length === 0) {
       setErrorMsg('Sheet yang dipilih tidak memiliki baris peserta yang valid.');
     } else {
@@ -702,7 +752,17 @@ export function ImportAthletesModal({
 
   const handleCommitImport = () => {
     if (prepared.newAthletes.length === 0) return;
+    const currentExisting = existingAthletes ?? dbService.getAthletes();
+    const excelDrawings = buildExcelPemulaDrawings(
+      prepared.newAthletes,
+      excelPlotHints,
+      currentExisting,
+      dbService.getBracketDrawings()
+    );
     dbService.bulkAddAthletes(prepared.newAthletes);
+    if (excelDrawings.length > 0) {
+      void dbService.saveMultipleBracketDrawings(excelDrawings);
+    }
     onSuccess(prepared.newAthletes.length, totalSkipped);
     resetModalState();
     onClose();
@@ -868,7 +928,7 @@ export function ImportAthletesModal({
                 • <strong>Filter Cabang &amp; Anti-Duplikat Otomatis:</strong> Anda dapat memilih impor <strong>Semua</strong>, <strong>Poomsae Saja</strong>, atau <strong>Speed Kicking Saja</strong>. Peserta yang sudah terdaftar di cabang yang sama akan otomatis dilewati (atlet dengan nama sama di dua cabang berbeda tetap masuk sebagai 2 entri terpisah).
               </p>
               <p>
-                • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Taegeuk_1</code> (Pemula 1 nama, Prestasi 2 nama), <code>Taegeuk_2</code> (Prestasi), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
+                • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Taegeuk_1</code> (Pemula 1 nama, Prestasi 2 nama), <code>Taegeuk_2</code> (Prestasi), <code>Pool</code> &amp; <code>Urutan</code> (opsional untuk ploting manual Bagan Pemula), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
               </p>
               <p>
                 • <strong>Kolom Speed Kicking:</strong> <code>Cabang</code>, <code>Nama</code> (wajib), <code>Kelompok_Usia</code>, <code>Gender</code>, <code>Sabuk</code>, <code>Kontingen</code>, <code>Provinsi</code>, <code>YouTube_URL</code> (tanpa kolom <code>Tingkatan</code>; jika kosong/tidak ada tetap diterima otomatis).
@@ -1036,9 +1096,19 @@ export function ImportAthletesModal({
                                 <span className="text-gray-400">—</span>
                               ) : (
                                 <div className="space-y-0.5">
-                                  <Badge variant="secondary" className="text-[10px] uppercase">
-                                    {a.level}
-                                  </Badge>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Badge variant="secondary" className="text-[10px] uppercase">
+                                      {a.level}
+                                    </Badge>
+                                    {excelPlotHints[a.id]?.poolHint && (
+                                      <Badge variant="outline" className="text-[10px] bg-indigo-50 border-indigo-200 text-indigo-800 font-bold">
+                                        {excelPlotHints[a.id]?.poolHint}
+                                        {typeof excelPlotHints[a.id]?.orderHint === 'number'
+                                          ? ` #${excelPlotHints[a.id]?.orderHint}`
+                                          : ''}
+                                      </Badge>
+                                    )}
+                                  </div>
                                   {(a.poomsae_1 || a.poomsae_2) && (
                                     <div className="text-[10px] font-semibold text-gray-600">
                                       {[a.poomsae_1, a.level === 'prestasi' ? a.poomsae_2 : null]

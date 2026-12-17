@@ -960,6 +960,20 @@ class DataService {
           if (ids.length === 0) return;
           const gender =
             raw.gender === 'Putri' ? 'Putri' : raw.gender === 'Campuran' ? 'Campuran' : 'Putra';
+          const rawPoolMap =
+            raw.pool_assignments && typeof raw.pool_assignments === 'object' && !Array.isArray(raw.pool_assignments)
+              ? (raw.pool_assignments as Record<string, unknown>)
+              : null;
+          let cleanPoolAssignments: Record<string, string> | null = null;
+          if (rawPoolMap) {
+            const entries = Object.entries(rawPoolMap)
+              .filter(([k, v]) => k.trim().length > 0 && typeof v === 'string' && v.trim().length > 0)
+              .slice(0, 200)
+              .map(([k, v]) => [k, String(v).trim().slice(0, 32)] as const);
+            if (entries.length > 0) {
+              cleanPoolAssignments = Object.fromEntries(entries);
+            }
+          }
           nextDrawings[d.id] = {
             id: String(raw.id || d.id),
             class_key: String(raw.class_key || ''),
@@ -967,6 +981,8 @@ class DataService {
             gender,
             age_group: String(raw.age_group || 'Senior'),
             ordered_athlete_ids: ids,
+            pool_assignments: cleanPoolAssignments,
+            is_manual_plot: typeof raw.is_manual_plot === 'boolean' ? raw.is_manual_plot : null,
             drawn_at: String(raw.drawn_at || ''),
             drawn_by: typeof raw.drawn_by === 'string' ? raw.drawn_by : null,
             draw_count: typeof raw.draw_count === 'number' ? raw.draw_count : 1,
@@ -1794,6 +1810,17 @@ class DataService {
       .slice(0, 200);
     if (cleanIds.length === 0) return;
 
+    let cleanPoolAssignments: Record<string, string> | null = null;
+    if (drawing.pool_assignments && typeof drawing.pool_assignments === 'object') {
+      const entries = Object.entries(drawing.pool_assignments)
+        .filter(([k, v]) => k.trim().length > 0 && typeof v === 'string' && v.trim().length > 0)
+        .slice(0, 200)
+        .map(([k, v]) => [k, v.trim().slice(0, 32)] as const);
+      if (entries.length > 0) {
+        cleanPoolAssignments = Object.fromEntries(entries);
+      }
+    }
+
     const cleanDrawing: BracketDrawing = {
       id: safeId,
       class_key: (drawing.class_key || safeId).slice(0, 128),
@@ -1806,6 +1833,8 @@ class DataService {
             : 'Putra',
       age_group: (drawing.age_group || 'Senior').slice(0, 64),
       ordered_athlete_ids: cleanIds,
+      pool_assignments: cleanPoolAssignments,
+      is_manual_plot: typeof drawing.is_manual_plot === 'boolean' ? drawing.is_manual_plot : null,
       drawn_at: (drawing.drawn_at || new Date().toISOString()).slice(0, 64),
       drawn_by: clampString(drawing.drawn_by, 120),
       draw_count: Math.max(1, Math.min(1000, Math.round(Number(drawing.draw_count) || 1))),
@@ -1829,6 +1858,8 @@ class DataService {
           gender: cleanDrawing.gender,
           age_group: cleanDrawing.age_group,
           ordered_athlete_ids: cleanDrawing.ordered_athlete_ids,
+          pool_assignments: cleanDrawing.pool_assignments ?? null,
+          is_manual_plot: cleanDrawing.is_manual_plot ?? null,
           drawn_at: cleanDrawing.drawn_at,
           drawn_by: cleanDrawing.drawn_by,
           draw_count: cleanDrawing.draw_count,
@@ -1842,6 +1873,8 @@ class DataService {
           gender: cleanDrawing.gender,
           age_group: cleanDrawing.age_group,
           ordered_athlete_ids: cleanDrawing.ordered_athlete_ids,
+          pool_assignments: cleanDrawing.pool_assignments ?? null,
+          is_manual_plot: cleanDrawing.is_manual_plot ?? null,
           drawn_at: cleanDrawing.drawn_at,
           drawn_by: cleanDrawing.drawn_by,
           draw_count: cleanDrawing.draw_count,

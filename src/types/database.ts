@@ -217,6 +217,8 @@ export interface BracketDrawing {
   gender: 'Putra' | 'Putri' | 'Campuran';
   age_group: string;
   ordered_athlete_ids: string[]; // Urutan Tampil: index 0 = #1, index 1 = #2, ...
+  pool_assignments?: Record<string, string> | null; // Optional manual pool mapping: athleteId -> "Pool A", etc.
+  is_manual_plot?: boolean | null; // True when plotted manually or imported from Excel Pool column
   drawn_at: string; // ISO timestamp
   drawn_by: string | null;
   draw_count: number;

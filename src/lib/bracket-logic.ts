@@ -1335,6 +1335,24 @@ export interface PemulaBracketClass {
   drawCount: number;
   drawnBy: string | null;
   hasUndrawnAthletes: boolean;
+  isManualPlot: boolean;
+}
+
+export function normalizePemulaPoolCode(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return 'Pool A';
+  if (/^[a-zA-Z]{1,2}$/.test(cleaned)) {
+    return `Pool ${cleaned.toUpperCase()}`;
+  }
+  if (/^\d{1,3}$/.test(cleaned)) {
+    return `Pool ${cleaned}`;
+  }
+  const poolLetterMatch = cleaned.match(/^(?:pool|grup|group|bagan)\s*[-_:]?\s*([a-zA-Z]{1,2}|\d{1,3})$/i);
+  if (poolLetterMatch) {
+    const token = poolLetterMatch[1];
+    return `Pool ${/^\d+$/.test(token) ? token : token.toUpperCase()}`;
+  }
+  return cleaned.slice(0, 32);
 }
 
 function getPoolLetter(index: number): string {
@@ -1408,6 +1426,7 @@ export function groupPemulaByClass(
         drawCount: 0,
         drawnBy: null,
         hasUndrawnAthletes: false,
+        isManualPlot: false,
       });
     }
   }
@@ -1420,6 +1439,7 @@ export function groupPemulaByClass(
     let drawCount = 0;
     let drawnBy: string | null = null;
     let hasUndrawnAthletes = false;
+    let isManualPlot = false;
 
     if (savedDraw && Array.isArray(savedDraw.ordered_athlete_ids) && savedDraw.ordered_athlete_ids.length > 0) {
       const byId = new Map(cls.athletes.map((a) => [a.id, a]));
@@ -1443,6 +1463,10 @@ export function groupPemulaByClass(
         drawCount = savedDraw.draw_count || 1;
         drawnBy = savedDraw.drawn_by || null;
         hasUndrawnAthletes = remaining.length > 0;
+        isManualPlot = Boolean(
+          savedDraw.is_manual_plot ||
+            (savedDraw.pool_assignments && Object.keys(savedDraw.pool_assignments).length > 0)
+        );
       } else {
         orderedAthletes = [...cls.athletes].sort((a, b) =>
           a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })
@@ -1455,19 +1479,84 @@ export function groupPemulaByClass(
     }
 
     const pools: PemulaPoolGroup[] = [];
-    for (let i = 0; i < orderedAthletes.length; i += poolSize) {
-      const chunk = orderedAthletes.slice(i, i + poolSize);
-      if (chunk.length === 1 && pools.length > 0) {
-        pools[pools.length - 1].athletes.push(...chunk);
-      } else {
+    const rawPoolAssignments =
+      savedDraw?.pool_assignments && typeof savedDraw.pool_assignments === 'object'
+        ? savedDraw.pool_assignments
+        : null;
+    const assignedAthletes = rawPoolAssignments
+      ? orderedAthletes.filter((a) => {
+          const code = rawPoolAssignments[a.id];
+          return typeof code === 'string' && code.trim().length > 0;
+        })
+      : [];
+
+    if (rawPoolAssignments && assignedAthletes.length > 0) {
+      const groupedByPoolCode = new Map<string, Athlete[]>();
+      const unassignedAthletes: Athlete[] = [];
+      for (const ath of orderedAthletes) {
+        const rawCode = rawPoolAssignments[ath.id];
+        if (typeof rawCode === 'string' && rawCode.trim().length > 0) {
+          const code = normalizePemulaPoolCode(rawCode);
+          const list = groupedByPoolCode.get(code) || [];
+          list.push(ath);
+          groupedByPoolCode.set(code, list);
+        } else {
+          unassignedAthletes.push(ath);
+        }
+      }
+
+      const sortedPoolCodes = Array.from(groupedByPoolCode.keys()).sort((a, b) =>
+        a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' })
+      );
+
+      for (const poolCode of sortedPoolCodes) {
         const idx = pools.length;
-        const poolCode = `Pool ${getPoolLetter(idx)}`;
+        const poolAthletes = groupedByPoolCode.get(poolCode) || [];
+        if (poolAthletes.length === 0) continue;
         pools.push({
           poolIndex: idx,
           poolCode,
           groupName: `${poolCode} • ${cls.gender} ${cls.ageGroup} (Pemula)`.slice(0, 120),
-          athletes: chunk,
+          athletes: poolAthletes,
         });
+      }
+
+      if (unassignedAthletes.length > 0) {
+        hasUndrawnAthletes = true;
+        for (let i = 0; i < unassignedAthletes.length; i += poolSize) {
+          const chunk = unassignedAthletes.slice(i, i + poolSize);
+          if (chunk.length === 1 && pools.length > 0) {
+            pools[pools.length - 1].athletes.push(...chunk);
+          } else {
+            const idx = pools.length;
+            let poolCode = `Pool ${getPoolLetter(idx)}`;
+            while (groupedByPoolCode.has(poolCode)) {
+              poolCode = `Pool ${getPoolLetter(pools.length + 1)}`;
+            }
+            pools.push({
+              poolIndex: idx,
+              poolCode,
+              groupName: `${poolCode} • ${cls.gender} ${cls.ageGroup} (Pemula)`.slice(0, 120),
+              athletes: chunk,
+            });
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < orderedAthletes.length; i += poolSize) {
+        const chunk = orderedAthletes.slice(i, i + poolSize);
+        if (chunk.length === 1 && pools.length > 0) {
+          pools[pools.length - 1].athletes.push(...chunk);
+        } else {
+          const idx = pools.length;
+          const poolCode = `Pool ${getPoolLetter(idx)}`;
+          pools.push({
+            poolIndex: idx,
+            poolCode,
+            groupName: `${poolCode} • ${cls.gender} ${cls.ageGroup} (Pemula)`.slice(0, 120),
+            athletes: chunk,
+          });
+        }
       }
     }
 
@@ -1480,6 +1569,7 @@ export function groupPemulaByClass(
       drawCount,
       drawnBy,
       hasUndrawnAthletes,
+      isManualPlot,
     };
   });
 
@@ -1494,6 +1584,173 @@ export function groupPemulaByClass(
   });
 
   return classes;
+}
+
+export interface ManualPoolDraftItem {
+  poolCode: string;
+  athleteIds: string[];
+}
+
+export function buildManualPemulaDrawingPayload(params: {
+  cls: Pick<PemulaBracketClass, 'key' | 'drawId' | 'className' | 'gender' | 'ageGroup' | 'athletes' | 'drawCount'>;
+  pools: ManualPoolDraftItem[];
+  drawnBy?: string | null;
+  nowIso?: string;
+}): BracketDrawing | null {
+  const { cls, pools, drawnBy = 'Ploting Manual (Admin)', nowIso = new Date().toISOString() } = params;
+  const validAthleteIds = new Set(cls.athletes.map((a) => a.id));
+  if (validAthleteIds.size === 0) return null;
+
+  const seen = new Set<string>();
+  const orderedIds: string[] = [];
+  const poolAssignments: Record<string, string> = {};
+  let fallbackPoolCode = 'Pool A';
+
+  for (let idx = 0; idx < pools.length; idx++) {
+    const normalizedCode = normalizePemulaPoolCode(pools[idx].poolCode || `Pool ${getPoolLetter(idx)}`);
+    if (idx === 0) fallbackPoolCode = normalizedCode;
+    for (const rawId of pools[idx].athleteIds) {
+      if (!validAthleteIds.has(rawId) || seen.has(rawId)) continue;
+      seen.add(rawId);
+      orderedIds.push(rawId);
+      poolAssignments[rawId] = normalizedCode;
+    }
+  }
+
+  for (const ath of cls.athletes) {
+    if (!seen.has(ath.id)) {
+      seen.add(ath.id);
+      orderedIds.push(ath.id);
+      poolAssignments[ath.id] = fallbackPoolCode;
+    }
+  }
+
+  if (orderedIds.length === 0) return null;
+
+  return {
+    id: cls.drawId,
+    class_key: cls.key,
+    class_name: `Pemula • ${cls.className}`,
+    gender: cls.gender,
+    age_group: cls.ageGroup,
+    ordered_athlete_ids: orderedIds,
+    pool_assignments: poolAssignments,
+    is_manual_plot: true,
+    drawn_at: nowIso,
+    drawn_by: drawnBy,
+    draw_count: Math.max(1, (cls.drawCount || 0) + 1),
+  };
+}
+
+export interface ExcelPemulaPlotHint {
+  poolHint?: string;
+  orderHint?: number;
+}
+
+export function buildExcelPemulaDrawings(
+  importedAthletes: Athlete[],
+  hintsByAthleteId: Record<string, ExcelPemulaPlotHint>,
+  existingAthletes: Athlete[] = [],
+  existingDrawings: Record<string, BracketDrawing> = {},
+  drawnBy: string = 'Import Excel (Ploting Manual)',
+  nowIso: string = new Date().toISOString()
+): BracketDrawing[] {
+  const pemulaImported = importedAthletes.filter(
+    (a) =>
+      (a.level === 'pemula' || a.category_type === 'festival') &&
+      a.category_type !== 'speed_kick'
+  );
+  if (pemulaImported.length === 0) return [];
+
+  const combinedById = new Map<string, Athlete>();
+  for (const ath of existingAthletes) combinedById.set(ath.id, ath);
+  for (const ath of pemulaImported) combinedById.set(ath.id, ath);
+
+  const affectedClassKeys = new Set<string>();
+  for (const ath of pemulaImported) {
+    const hint = hintsByAthleteId[ath.id];
+    if (hint && (hint.poolHint || typeof hint.orderHint === 'number')) {
+      const gender: 'Putra' | 'Putri' | 'Campuran' =
+        ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
+      const ageGroup = (ath.age_group || 'Pra-Cadet').trim();
+      affectedClassKeys.add(`pemula|${gender}|${ageGroup.toLowerCase()}`);
+    }
+  }
+  if (affectedClassKeys.size === 0) return [];
+
+  const allClasses = groupPemulaByClass(Array.from(combinedById.values()), existingDrawings, 3);
+  const drawingsToSave: BracketDrawing[] = [];
+
+  for (const cls of allClasses) {
+    if (!affectedClassKeys.has(cls.key)) continue;
+    const prevDraw = existingDrawings[cls.drawId];
+    const prevPoolMap = prevDraw?.pool_assignments || {};
+    const prevOrderMap = new Map<string, number>();
+    (prevDraw?.ordered_athlete_ids || []).forEach((id, idx) => prevOrderMap.set(id, idx));
+
+    const hasAnyPoolHint = cls.athletes.some((a) => Boolean(hintsByAthleteId[a.id]?.poolHint));
+    const poolAssignments: Record<string, string> = {};
+
+    const sortedAthletes = [...cls.athletes].sort((a, b) => {
+      const hintA = hintsByAthleteId[a.id];
+      const hintB = hintsByAthleteId[b.id];
+      const poolA = hintA?.poolHint
+        ? normalizePemulaPoolCode(hintA.poolHint)
+        : prevPoolMap[a.id]
+          ? normalizePemulaPoolCode(prevPoolMap[a.id])
+          : 'ZZZ';
+      const poolB = hintB?.poolHint
+        ? normalizePemulaPoolCode(hintB.poolHint)
+        : prevPoolMap[b.id]
+          ? normalizePemulaPoolCode(prevPoolMap[b.id])
+          : 'ZZZ';
+      const poolCmp = poolA.localeCompare(poolB, 'id', { numeric: true, sensitivity: 'base' });
+      if (poolCmp !== 0) return poolCmp;
+
+      const ordA =
+        typeof hintA?.orderHint === 'number'
+          ? hintA.orderHint
+          : prevOrderMap.has(a.id)
+            ? 10000 + (prevOrderMap.get(a.id) || 0)
+            : 20000;
+      const ordB =
+        typeof hintB?.orderHint === 'number'
+          ? hintB.orderHint
+          : prevOrderMap.has(b.id)
+            ? 10000 + (prevOrderMap.get(b.id) || 0)
+            : 20000;
+      if (ordA !== ordB) return ordA - ordB;
+
+      return a.name.localeCompare(b.name, 'id', { sensitivity: 'base' });
+    });
+
+    if (hasAnyPoolHint) {
+      for (const ath of sortedAthletes) {
+        const hint = hintsByAthleteId[ath.id];
+        if (hint?.poolHint) {
+          poolAssignments[ath.id] = normalizePemulaPoolCode(hint.poolHint);
+        } else if (prevPoolMap[ath.id]) {
+          poolAssignments[ath.id] = normalizePemulaPoolCode(prevPoolMap[ath.id]);
+        }
+      }
+    }
+
+    drawingsToSave.push({
+      id: cls.drawId,
+      class_key: cls.key,
+      class_name: `Pemula • ${cls.className}`,
+      gender: cls.gender,
+      age_group: cls.ageGroup,
+      ordered_athlete_ids: sortedAthletes.map((a) => a.id),
+      pool_assignments: Object.keys(poolAssignments).length > 0 ? poolAssignments : null,
+      is_manual_plot: true,
+      drawn_at: nowIso,
+      drawn_by: drawnBy,
+      draw_count: Math.max(1, (cls.drawCount || 0) + 1),
+    });
+  }
+
+  return drawingsToSave;
 }
 
 export interface SpeedKickPoolGroup {

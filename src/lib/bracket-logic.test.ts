@@ -9,6 +9,10 @@ import {
   calculateMatchFinalScore,
   processCutoffAndGenerateFinals,
   resolveAthletePoomsaeNames,
+  normalizePemulaPoolCode,
+  groupPemulaByClass,
+  buildManualPemulaDrawingPayload,
+  buildExcelPemulaDrawings,
 } from './bracket-logic';
 import {
   parseYouTubeTimestampSeconds,
@@ -17,7 +21,7 @@ import {
   formatMinSecLabel,
   getYouTubeEmbedUrl,
 } from './utils';
-import type { Match, ScoreDetail, TournamentSettings } from '../types/database';
+import type { Athlete, Match, ScoreDetail, TournamentSettings } from '../types/database';
 
 const BASE_SETTINGS: TournamentSettings = {
   id: 'default',
@@ -466,5 +470,104 @@ test('resolveAthletePoomsaeNames uses 1 Taegeuk for Pemula and 2 Taegeuks for Pr
     poomsae_2: 'Taegeuk 8 Jang',
   });
 });
+
+function makePemulaAthlete(id: string, name: string): Athlete {
+  return {
+    id,
+    name,
+    athlete2_name: null,
+    initials: name.slice(0, 2).toUpperCase(),
+    category_id: 'cat-poomsae-festival',
+    category_name: 'Poomsae Recognized Cadet Putra Pemula Individu',
+    category_type: 'festival',
+    level: 'pemula',
+    participation_type: 'individu',
+    contingent: 'Dojang Uji',
+    province: 'DKI Jakarta',
+    age_group: 'Cadet',
+    gender: 'Putra',
+    dan_level: 'Geup 5',
+    youtube_url: null,
+    verification_status: 'terverifikasi',
+    verification_notes: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+test('groupPemulaByClass respects custom manual pool_assignments with uneven pool sizes and order', () => {
+  assert.equal(normalizePemulaPoolCode('a'), 'Pool A');
+  assert.equal(normalizePemulaPoolCode('grup b'), 'Pool B');
+  assert.equal(normalizePemulaPoolCode('2'), 'Pool 2');
+
+  const athletes = [
+    makePemulaAthlete('p1', 'Andi'),
+    makePemulaAthlete('p2', 'Budi'),
+    makePemulaAthlete('p3', 'Candra'),
+    makePemulaAthlete('p4', 'Deni'),
+    makePemulaAthlete('p5', 'Eko'),
+    makePemulaAthlete('p6', 'Fajar'),
+  ];
+
+  // First group alphabetically -> build payload with Pool A = [p4, p1], Pool B = [p6, p2, p5, p3]
+  const baseClasses = groupPemulaByClass(athletes, {}, 3);
+  assert.equal(baseClasses.length, 1);
+
+  const drawing = buildManualPemulaDrawingPayload({
+    cls: baseClasses[0],
+    pools: [
+      { poolCode: 'Pool A', athleteIds: ['p4', 'p1'] },
+      { poolCode: 'Pool B', athleteIds: ['p6', 'p2', 'p5', 'p3'] },
+    ],
+    drawnBy: 'Ploting Manual (Admin)',
+  });
+  assert.ok(drawing);
+  assert.equal(drawing.is_manual_plot, true);
+
+  const plottedClasses = groupPemulaByClass(athletes, { [drawing.id]: drawing }, 3);
+  assert.equal(plottedClasses[0].isManualPlot, true);
+  assert.equal(plottedClasses[0].pools.length, 2);
+  assert.equal(plottedClasses[0].pools[0].poolCode, 'Pool A');
+  assert.deepEqual(
+    plottedClasses[0].pools[0].athletes.map((a) => a.id),
+    ['p4', 'p1']
+  );
+  assert.equal(plottedClasses[0].pools[1].poolCode, 'Pool B');
+  assert.deepEqual(
+    plottedClasses[0].pools[1].athletes.map((a) => a.id),
+    ['p6', 'p2', 'p5', 'p3']
+  );
+});
+
+test('buildExcelPemulaDrawings builds manual pools directly from Excel Pool and Urutan hints', () => {
+  const imported = [
+    makePemulaAthlete('e1', 'Zaki'),
+    makePemulaAthlete('e2', 'Rama'),
+    makePemulaAthlete('e3', 'Dito'),
+    makePemulaAthlete('e4', 'Bagas'),
+  ];
+  const hints = {
+    e1: { poolHint: 'B', orderHint: 2 },
+    e2: { poolHint: 'Pool A', orderHint: 2 },
+    e3: { poolHint: 'A', orderHint: 1 },
+    e4: { poolHint: 'Pool B', orderHint: 1 },
+  };
+
+  const drawings = buildExcelPemulaDrawings(imported, hints, [], {});
+  assert.equal(drawings.length, 1);
+  assert.equal(drawings[0].is_manual_plot, true);
+  assert.deepEqual(drawings[0].ordered_athlete_ids, ['e3', 'e2', 'e4', 'e1']);
+
+  const grouped = groupPemulaByClass(imported, { [drawings[0].id]: drawings[0] }, 3);
+  assert.deepEqual(
+    grouped[0].pools[0].athletes.map((a) => a.name),
+    ['Dito', 'Rama']
+  );
+  assert.deepEqual(
+    grouped[0].pools[1].athletes.map((a) => a.name),
+    ['Bagas', 'Zaki']
+  );
+});
+
 
 

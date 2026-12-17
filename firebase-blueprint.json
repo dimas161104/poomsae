@@ -393,6 +393,8 @@
         "gender": { "type": "string", "enum": ["Putra", "Putri", "Campuran"] },
         "age_group": { "type": "string", "minLength": 1, "maxLength": 64 },
         "ordered_athlete_ids": { "type": "array", "items": { "type": "string" } },
+        "pool_assignments": { "type": "object", "description": "Optional manual pool mapping per athleteId -> pool code (e.g. Pool A)." },
+        "is_manual_plot": { "type": "boolean", "description": "True when bracket order/pools were manually plotted or imported from Excel." },
         "drawn_at": { "type": "string", "minLength": 1, "maxLength": 64 },
         "drawn_by": { "type": "string", "maxLength": 120 },
         "draw_count": { "type": "integer" },

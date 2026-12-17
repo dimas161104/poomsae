@@ -377,6 +377,8 @@ service cloud.firestore {
         && data.ordered_athlete_ids[0] is string
         && data.ordered_athlete_ids[0].size() >= 1
         && data.ordered_athlete_ids[0].size() <= 128
+        && (!('pool_assignments' in data) || data.pool_assignments == null || (data.pool_assignments is map && data.pool_assignments.keys().size() <= 200))
+        && (!('is_manual_plot' in data) || data.is_manual_plot == null || data.is_manual_plot is bool)
         && data.drawn_at is string && data.drawn_at.size() >= 1 && data.drawn_at.size() <= 64
         && isValidOptionalString(data, 'drawn_by', 120)
         && data.draw_count is int && data.draw_count >= 1 && data.draw_count <= 1000
@@ -822,7 +824,8 @@ service cloud.firestore {
         ])
         && incoming().keys().hasOnly([
           'id', 'class_key', 'class_name', 'gender', 'age_group',
-          'ordered_athlete_ids', 'drawn_at', 'drawn_by', 'draw_count',
+          'ordered_athlete_ids', 'pool_assignments', 'is_manual_plot',
+          'drawn_at', 'drawn_by', 'draw_count',
           'createdAt', 'updatedAt'
         ])
         && isValidBracketDrawing(incoming(), drawId)
@@ -836,7 +839,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'class_key', 'class_name', 'gender', 'age_group',
-          'ordered_athlete_ids', 'drawn_at', 'drawn_by', 'draw_count', 'updatedAt'
+          'ordered_athlete_ids', 'pool_assignments', 'is_manual_plot',
+          'drawn_at', 'drawn_by', 'draw_count', 'updatedAt'
         ]);
       allow delete: if isValidId(drawId) && isAdmin();
     }
