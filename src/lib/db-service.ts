@@ -53,6 +53,7 @@ import {
   calculateMatchFinalScore,
   getRequiredFormsCount,
   normalizeJudgeScoreDetail,
+  resolveAthletePoomsaeNames,
 } from './bracket-logic';
 
 // Initial Default Tournament Settings
@@ -507,6 +508,8 @@ function toAthletePayload(a: Athlete, isCreate: boolean): Record<string, unknown
     youtube_url: clampString(a.youtube_url, 300),
     youtube_url_2: isSpeedKick ? null : clampString(a.youtube_url_2, 300),
     form2_start_seconds: rawForm2Start,
+    poomsae_1: isSpeedKick ? null : clampString(a.poomsae_1, 120),
+    poomsae_2: isSpeedKick || normalizedLevel === 'pemula' ? null : clampString(a.poomsae_2, 120),
     verification_status: a.verification_status,
     verification_notes: clampString(a.verification_notes, 300),
     updated_at: (a.updated_at || new Date().toISOString()).slice(0, 64),
@@ -2722,9 +2725,8 @@ class DataService {
     if (exists) return null;
 
     const maxMatchNumber = this.matches.reduce((max, m) => Math.max(max, m.match_number), 0);
-    const isSpeedKick = athlete.category_type === 'speed_kick';
-    const isFreestyle = !isSpeedKick && (athlete.category_name || '').toLowerCase().includes('freestyle');
     const formsCount: 1 | 2 = getRequiredFormsCount(athlete);
+    const resolvedPoomsae = resolveAthletePoomsaeNames(athlete, formsCount);
     const now = new Date().toISOString();
 
     const newMatch: Match = {
@@ -2739,21 +2741,8 @@ class DataService {
       participation_type: athlete.participation_type,
       round: round,
       forms_count: formsCount,
-      poomsae_1: isSpeedKick
-        ? 'Speed Kick On Target'
-        : isFreestyle
-          ? 'Freestyle Video 1'
-          : athlete.level === 'pemula'
-            ? 'Taegeuk 1 Jang'
-            : 'Koryo',
-      poomsae_2:
-        formsCount === 2
-          ? isFreestyle
-            ? 'Freestyle Video 2'
-            : athlete.level === 'pemula'
-              ? 'Taegeuk 2 Jang'
-              : 'Taegeuk 8 Jang'
-          : undefined,
+      poomsae_1: resolvedPoomsae.poomsae_1,
+      poomsae_2: resolvedPoomsae.poomsae_2,
       active_form: 1,
       status: 'menunggu',
       is_current: false,
@@ -2809,8 +2798,32 @@ class DataService {
       a.id === athlete.id || sanitizeId(a.id, 'ath') === safeId ? normalized : a
     );
 
+    const updatedMatchesForCloud: Array<{ match: Match; patch: Record<string, unknown> }> = [];
     this.matches = this.matches.map((m) => {
       if (m.athlete_id === athlete.id || sanitizeId(m.athlete_id, 'ath') === safeId) {
+        const isTerminal = m.status === 'selesai' || m.status === 'dibatalkan';
+        if (!isTerminal && m.category_type !== 'speed_kick') {
+          const formsCount: 1 | 2 = getRequiredFormsCount({ ...m, athlete: normalized }, normalized);
+          const resolvedPoomsae = resolveAthletePoomsaeNames(normalized, formsCount);
+          const updatedMatch: Match = {
+            ...m,
+            athlete: normalized,
+            forms_count: formsCount,
+            poomsae_1: resolvedPoomsae.poomsae_1,
+            poomsae_2: resolvedPoomsae.poomsae_2,
+            updated_at: normalized.updated_at,
+          };
+          updatedMatchesForCloud.push({
+            match: updatedMatch,
+            patch: {
+              athlete: sanitizeEmbeddedAthlete(normalized),
+              forms_count: formsCount,
+              poomsae_1: resolvedPoomsae.poomsae_1,
+              poomsae_2: resolvedPoomsae.poomsae_2 ?? null,
+            },
+          });
+          return updatedMatch;
+        }
         return { ...m, athlete: normalized };
       }
       return m;
@@ -2833,6 +2846,11 @@ class DataService {
         await updateDoc(ref, toAthletePayload(normalized, false));
       }
       this.firestoreSyncedDocs.athletes.add(safeId);
+      if (this.isFirebaseAdmin && updatedMatchesForCloud.length > 0) {
+        updatedMatchesForCloud.forEach((item) => {
+          this.persistMatchUpdate(item.match, item.patch);
+        });
+      }
       return { ok: true, syncedToCloud: true };
     } catch (error) {
       try {

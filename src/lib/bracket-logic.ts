@@ -81,6 +81,73 @@ export function getRequiredFormsCount(
   return isPrestasiTwoVideoTarget(matchOrAthlete, liveAthlete) ? 2 : 1;
 }
 
+export const POOMSAE_TAEGEUK_SUGGESTIONS = [
+  'Taegeuk 1 Jang',
+  'Taegeuk 2 Jang',
+  'Taegeuk 3 Jang',
+  'Taegeuk 4 Jang',
+  'Taegeuk 5 Jang',
+  'Taegeuk 6 Jang',
+  'Taegeuk 7 Jang',
+  'Taegeuk 8 Jang',
+  'Koryo',
+  'Keumgang',
+  'Taebaek',
+  'Pyongwon',
+  'Sipjin',
+  'Jitae',
+  'Chonkwon',
+  'Hansu',
+  'Ilyeo',
+  'Freestyle Poomsae',
+] as const;
+
+export function resolveAthletePoomsaeNames(
+  athlete?: {
+    category_type?: string | null;
+    category_name?: string | null;
+    level?: string | null;
+    poomsae_1?: string | null;
+    poomsae_2?: string | null;
+    youtube_url_2?: string | null;
+    active_form?: number;
+  } | null,
+  formsCountOverride?: 1 | 2
+): { poomsae_1: string; poomsae_2?: string } {
+  const isSpeedKick = (athlete?.category_type || '').toLowerCase() === 'speed_kick';
+  if (isSpeedKick) {
+    return { poomsae_1: 'Speed Kicking 60 Detik', poomsae_2: undefined };
+  }
+
+  const formsCount: 1 | 2 = formsCountOverride ?? getRequiredFormsCount(athlete);
+  const isFreestyle = getPoomsaeStyle(athlete?.category_name) === 'Freestyle';
+  const isPemula =
+    (athlete?.level || '').toLowerCase() === 'pemula' ||
+    (athlete?.category_type || '').toLowerCase() === 'festival';
+
+  const default1 = isFreestyle
+    ? formsCount === 2
+      ? 'Freestyle Video 1'
+      : 'Freestyle Poomsae'
+    : isPemula
+      ? 'Taegeuk 1 Jang'
+      : 'Koryo';
+
+  const default2 = isFreestyle
+    ? 'Freestyle Video 2'
+    : isPemula
+      ? 'Taegeuk 2 Jang'
+      : 'Taegeuk 8 Jang';
+
+  const custom1 = (athlete?.poomsae_1 || '').trim().slice(0, 120);
+  const custom2 = (athlete?.poomsae_2 || '').trim().slice(0, 120);
+
+  return {
+    poomsae_1: custom1 || default1,
+    poomsae_2: formsCount === 2 ? custom2 || default2 : undefined,
+  };
+}
+
 /**
  * Resolve the Judge Console scoring mode strictly from the Operator-selected active match
  * (and live athlete fallback). Returns 'speed_kick' when the active match/athlete is Speed Kicking,
@@ -831,7 +898,16 @@ export function processCutoffAndGenerateFinals(
 
   const advancedMatches: Match[] = finalOrder.map((item, idx) => {
     const requiredForms = getRequiredFormsCount(item.match);
-    const isFreestyle = getPoomsaeStyle(item.match.category_name) === 'Freestyle';
+    const resolvedPoomsae = resolveAthletePoomsaeNames(
+      {
+        category_type: item.match.category_type,
+        category_name: item.match.category_name,
+        level: item.match.level,
+        poomsae_1: item.match.athlete?.poomsae_1 || item.match.poomsae_1,
+        poomsae_2: item.match.athlete?.poomsae_2 || item.match.poomsae_2,
+      },
+      requiredForms
+    );
     return {
       id: `final-${item.match.id}-${Date.now()}-${idx}`,
       match_number: startingMatchNumber + idx + 1,
@@ -844,11 +920,8 @@ export function processCutoffAndGenerateFinals(
       participation_type: item.match.participation_type,
       round: 'final',
       forms_count: requiredForms,
-      poomsae_1: item.match.poomsae_1 || (isFreestyle ? 'Freestyle Video 1' : 'Koryo'),
-      poomsae_2:
-        requiredForms === 2
-          ? item.match.poomsae_2 || (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang')
-          : undefined,
+      poomsae_1: resolvedPoomsae.poomsae_1,
+      poomsae_2: resolvedPoomsae.poomsae_2,
       active_form: 1,
       status: 'menunggu',
       is_current: false,

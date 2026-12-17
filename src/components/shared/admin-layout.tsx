@@ -37,9 +37,8 @@ interface MenuItem {
 }
 
 const adminMenuItems: MenuItem[] = [
-  { href: '/admin', label: 'Pengaturan Sistem', icon: Settings },
+  { href: '/admin', label: 'Verifikasi Atlet', icon: Shield },
   { href: '/admin?tab=pendaftaran', label: 'Pendaftaran Atlet', icon: UserPlus },
-  { href: '/admin?tab=verifikasi', label: 'Verifikasi Atlet', icon: Shield },
   { href: '/admin?tab=wasit', label: 'Database Wasit & User', icon: Database },
   { href: '/admin?tab=bracket', label: 'Bagan Prestasi & Cut-Off', icon: GitBranch },
   { href: '/admin?tab=pemula', label: 'Bagan Pemula', icon: Users },
@@ -49,6 +48,7 @@ const adminMenuItems: MenuItem[] = [
   { href: '/monitor', label: 'Klasemen Publik', icon: Trophy },
   { href: '/admin?tab=reset', label: 'Reset Turnamen', icon: RotateCcw, danger: true },
   { href: '/admin?tab=console', label: 'Match Console', icon: LayoutDashboard },
+  { href: '/admin?tab=settings', label: 'Pengaturan Sistem', icon: Settings },
 ];
 
 const juriMenuItems: MenuItem[] = [
@@ -244,10 +244,12 @@ function SidebarNav({
         const itemTab = itemQuery ? new URLSearchParams(itemQuery).get('tab') : null;
         const normalizedPathname = pathname.replace(/\/$/, '') || '/';
         const normalizedCurrentTab = currentTab === 'klasemen' ? 'rekap' : currentTab;
-        const isActive = itemTab
-          ? normalizedPathname === itemPath && normalizedCurrentTab === itemTab
-          : normalizedPathname === itemPath &&
-            (!normalizedCurrentTab || (itemPath === '/admin' && normalizedCurrentTab === 'settings'));
+        const effectiveAdminTab =
+          normalizedPathname === '/admin' ? normalizedCurrentTab || 'verifikasi' : normalizedCurrentTab;
+        const targetTab = itemTab || (itemPath === '/admin' ? 'verifikasi' : null);
+        const isActive = targetTab
+          ? normalizedPathname === itemPath && effectiveAdminTab === targetTab
+          : normalizedPathname === itemPath;
         const Icon = item.icon;
 
         return (

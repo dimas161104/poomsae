@@ -111,6 +111,8 @@ export interface Athlete {
   youtube_url: string | null;
   youtube_url_2?: string | null;
   form2_start_seconds?: number | null;
+  poomsae_1?: string | null;
+  poomsae_2?: string | null;
   verification_status: VerificationStatus;
   verification_notes: string | null;
   created_at: string;

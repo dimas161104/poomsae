@@ -45,6 +45,8 @@ import {
   getRequiredFormsCount,
   isPrestasiTwoVideoTarget,
   resolveJudgeVideoConfig,
+  POOMSAE_TAEGEUK_SUGGESTIONS,
+  resolveAthletePoomsaeNames,
   type PrestasiBracketClass,
   type PemulaBracketClass,
   type PemulaPoolGroup,
@@ -66,11 +68,11 @@ function AdminContent() {
   const tabParam = searchParams.get('tab');
 
   const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'reset'>(
-    tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings'
+    tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'verifikasi'
   );
 
   useEffect(() => {
-    setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'settings');
+    setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'verifikasi');
   }, [tabParam]);
 
   const [prestasiAgeFilter, setPrestasiAgeFilter] = useState<string>('ALL');
@@ -276,6 +278,8 @@ function AdminContent() {
     youtube_url_2: '',
     form2_start_min: '',
     form2_start_sec: '',
+    poomsae_1: '',
+    poomsae_2: '',
   });
 
   const handleSelectFormBranch = (nextBranch: SportBranch) => {
@@ -388,6 +392,20 @@ function AdminContent() {
     );
   };
 
+  const handleUpdatePoomsaeName = (id: string, slot: 1 | 2, value: string) => {
+    const ath = athletes.find((a) => a.id === id);
+    if (!ath || isSpeedKickEntry(ath)) return;
+    const trimmed = value.trim().slice(0, 120) || null;
+    const currentVal = slot === 2 ? (ath.poomsae_2 || null) : (ath.poomsae_1 || null);
+    if (currentVal === trimmed) return;
+    const updated: Athlete =
+      slot === 2 ? { ...ath, poomsae_2: trimmed } : { ...ath, poomsae_1: trimmed };
+    void dbService.updateAthlete(updated);
+    setAlertMessage(
+      `Nama Taegeuk${slot === 2 ? ' Gerakan 2' : ''} atlet "${ath.name}" diperbarui!`
+    );
+  };
+
   const handleOpenEditAthlete = (ath: Athlete) => {
     const isSpeedKick = isSpeedKickEntry(ath);
     const detectedStyle: PoomsaeStyle =
@@ -471,9 +489,14 @@ function AdminContent() {
       province: (editingAthlete.province || '').trim() || '-',
       youtube_url: trimmedUrl1 || null,
       youtube_url_2: !isSpeedKick && resolvedLevel === 'prestasi' && trimmedUrl2 ? trimmedUrl2 : null,
-      form2_start_seconds: !isSpeedKick
+      form2_start_seconds: !isSpeedKick && resolvedLevel === 'prestasi'
         ? combineMinSecToSeconds(editingForm2Min, editingForm2Sec)
         : null,
+      poomsae_1: !isSpeedKick ? (editingAthlete.poomsae_1 || '').trim().slice(0, 120) || null : null,
+      poomsae_2:
+        !isSpeedKick && resolvedLevel === 'prestasi'
+          ? (editingAthlete.poomsae_2 || '').trim().slice(0, 120) || null
+          : null,
       verification_notes: (editingAthlete.verification_notes || '').trim() || null,
       updated_at: new Date().toISOString(),
     };
@@ -575,6 +598,11 @@ function AdminContent() {
         !isSpeedKick && resolvedLevel === 'prestasi'
           ? combineMinSecToSeconds(newAthlete.form2_start_min, newAthlete.form2_start_sec)
           : null,
+      poomsae_1: !isSpeedKick ? newAthlete.poomsae_1.trim().slice(0, 120) || null : null,
+      poomsae_2:
+        !isSpeedKick && resolvedLevel === 'prestasi'
+          ? newAthlete.poomsae_2.trim().slice(0, 120) || null
+          : null,
       verification_status: 'terverifikasi',
       verification_notes: `Didaftarkan di cabang ${isSpeedKick ? 'Speed Kicking' : `Poomsae ${newAthlete.poomsae_style}`}`,
       created_at: new Date().toISOString(),
@@ -600,6 +628,8 @@ function AdminContent() {
       youtube_url_2: '',
       form2_start_min: '',
       form2_start_sec: '',
+      poomsae_1: '',
+      poomsae_2: '',
     });
   };
 
@@ -846,12 +876,15 @@ function AdminContent() {
     const arenaMatches = matches.filter((m) => m.arena_code === targetArena);
     let currentNum = arenaMatches.reduce((max, m) => Math.max(max, m.match_number), baseNumber);
     const nowIso = new Date().toISOString();
-    const isFreestyle = cls.poomsaeStyle === 'Freestyle';
 
     const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
       currentNum++;
       const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderNum} • ` : '';
       const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'prestasi', category_type: 'prestasi' });
+      const resolvedPoomsae = resolveAthletePoomsaeNames(
+        { ...ath, level: 'prestasi', category_type: 'prestasi' },
+        formsCount
+      );
       return {
         id: `match-prestasi-${Date.now()}-${idx}-${ath.id}`,
         match_number: currentNum,
@@ -865,8 +898,8 @@ function AdminContent() {
         round: cls.initialRound,
         group_name: cls.className.slice(0, 120),
         forms_count: formsCount,
-        poomsae_1: isFreestyle ? 'Freestyle Video 1' : 'Koryo',
-        poomsae_2: formsCount === 2 ? (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang') : undefined,
+        poomsae_1: resolvedPoomsae.poomsae_1,
+        poomsae_2: resolvedPoomsae.poomsae_2,
         active_form: 1,
         status: 'menunggu',
         is_current: false,
@@ -909,13 +942,15 @@ function AdminContent() {
           .filter((m) => m.level === 'prestasi' && m.round === cls.initialRound && m.group_name === classLabel)
           .map((m) => m.athlete_id)
       );
-      const isFreestyle = cls.poomsaeStyle === 'Freestyle';
-
       cls.athletes.forEach((ath, orderIdx) => {
         if (existingIds.has(ath.id)) return;
         currentNum++;
         const notePrefix = cls.isDrawn ? `Urutan Tampil #${orderIdx + 1} • ` : '';
         const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'prestasi', category_type: 'prestasi' });
+        const resolvedPoomsae = resolveAthletePoomsaeNames(
+          { ...ath, level: 'prestasi', category_type: 'prestasi' },
+          formsCount
+        );
         newMatches.push({
           id: `match-prestasi-${Date.now()}-${newMatches.length}-${ath.id}`,
           match_number: currentNum,
@@ -929,8 +964,8 @@ function AdminContent() {
           round: cls.initialRound,
           group_name: classLabel,
           forms_count: formsCount,
-          poomsae_1: isFreestyle ? 'Freestyle Video 1' : 'Koryo',
-          poomsae_2: formsCount === 2 ? (isFreestyle ? 'Freestyle Video 2' : 'Taegeuk 8 Jang') : undefined,
+          poomsae_1: resolvedPoomsae.poomsae_1,
+          poomsae_2: resolvedPoomsae.poomsae_2,
           active_form: 1,
           status: 'menunggu',
           is_current: false,
@@ -1077,6 +1112,11 @@ function AdminContent() {
 
     const newMatches: Match[] = toSchedule.map(({ ath, orderNum }, idx) => {
       currentNum++;
+      const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' });
+      const resolvedPoomsae = resolveAthletePoomsaeNames(
+        { ...ath, level: 'pemula', category_type: 'festival' },
+        formsCount
+      );
       return {
         id: `match-pemula-${Date.now()}-${idx}-${ath.id}`,
         match_number: currentNum,
@@ -1089,12 +1129,9 @@ function AdminContent() {
         participation_type: ath.participation_type || cls.participationType,
         round: 'final',
         group_name: pool.groupName.slice(0, 120),
-        forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
-        poomsae_1: 'Taegeuk 1 Jang',
-        poomsae_2:
-          getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
-            ? 'Taegeuk 2 Jang'
-            : undefined,
+        forms_count: formsCount,
+        poomsae_1: resolvedPoomsae.poomsae_1,
+        poomsae_2: resolvedPoomsae.poomsae_2,
         active_form: 1,
         status: 'menunggu',
         is_current: false,
@@ -1132,6 +1169,11 @@ function AdminContent() {
       pool.athletes.forEach((ath, orderIdx) => {
         if (existingPemulaAthleteIds.has(ath.id)) return;
         currentNum++;
+        const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' });
+        const resolvedPoomsae = resolveAthletePoomsaeNames(
+          { ...ath, level: 'pemula', category_type: 'festival' },
+          formsCount
+        );
         newMatches.push({
           id: `match-pemula-${Date.now()}-${newMatches.length}-${ath.id}`,
           match_number: currentNum,
@@ -1144,12 +1186,9 @@ function AdminContent() {
           participation_type: ath.participation_type || cls.participationType,
           round: 'final',
           group_name: pool.groupName.slice(0, 120),
-          forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
-          poomsae_1: 'Taegeuk 1 Jang',
-          poomsae_2:
-            getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
-              ? 'Taegeuk 2 Jang'
-              : undefined,
+          forms_count: formsCount,
+          poomsae_1: resolvedPoomsae.poomsae_1,
+          poomsae_2: resolvedPoomsae.poomsae_2,
           active_form: 1,
           status: 'menunggu',
           is_current: false,
@@ -1203,6 +1242,11 @@ function AdminContent() {
           if (existingPemulaAthleteIds.has(ath.id)) return;
           existingPemulaAthleteIds.add(ath.id);
           currentNum++;
+          const formsCount: 1 | 2 = getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' });
+          const resolvedPoomsae = resolveAthletePoomsaeNames(
+            { ...ath, level: 'pemula', category_type: 'festival' },
+            formsCount
+          );
           newMatches.push({
             id: `match-pemula-${Date.now()}-${newMatches.length}-${ath.id}`,
             match_number: currentNum,
@@ -1215,12 +1259,9 @@ function AdminContent() {
             participation_type: ath.participation_type || cls.participationType,
             round: 'final',
             group_name: pool.groupName.slice(0, 120),
-            forms_count: getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }),
-            poomsae_1: 'Taegeuk 1 Jang',
-            poomsae_2:
-              getRequiredFormsCount({ ...ath, level: 'pemula', category_type: 'festival' }) === 2
-                ? 'Taegeuk 2 Jang'
-                : undefined,
+            forms_count: formsCount,
+            poomsae_1: resolvedPoomsae.poomsae_1,
+            poomsae_2: resolvedPoomsae.poomsae_2,
             active_form: 1,
             status: 'menunggu',
             is_current: false,
@@ -1878,6 +1919,11 @@ function AdminContent() {
 
   return (
     <AdminLayout role="admin">
+      <datalist id="poomsae-taegeuk-suggestions">
+        {POOMSAE_TAEGEUK_SUGGESTIONS.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
       <div className="space-y-6">
         {/* Global Notification */}
         {alertMessage && (
@@ -2328,6 +2374,7 @@ function AdminContent() {
                             ...newAthlete,
                             level: nextLevel,
                             dan_level: nextLevel === 'pemula' ? 'Geup 4' : 'Dan I',
+                            poomsae_2: nextLevel === 'pemula' ? '' : newAthlete.poomsae_2,
                           });
                         }}
                         className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
@@ -2459,6 +2506,50 @@ function AdminContent() {
                       className="text-xs h-9"
                     />
                   </div>
+
+                  {activeFormBranch === 'poomsae' && newAthlete.level === 'pemula' && (
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-[#C8102E] mb-1">
+                        Nama Taegeuk / Gerakan (Pemula — 1 Gerakan)
+                      </label>
+                      <Input
+                        list="poomsae-taegeuk-suggestions"
+                        placeholder="Contoh: Taegeuk 1 Jang / Taegeuk 4 Jang"
+                        value={newAthlete.poomsae_1}
+                        onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                        className="text-xs h-9"
+                      />
+                    </div>
+                  )}
+
+                  {activeFormBranch === 'poomsae' && newAthlete.level === 'prestasi' && (
+                    <>
+                      <div>
+                        <label className="block font-bold text-[#C8102E] mb-1">
+                          Nama Taegeuk / Gerakan 1 (Prestasi)
+                        </label>
+                        <Input
+                          list="poomsae-taegeuk-suggestions"
+                          placeholder="Contoh: Koryo"
+                          value={newAthlete.poomsae_1}
+                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                          className="text-xs h-9"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-[#C8102E] mb-1">
+                          Nama Taegeuk / Gerakan 2 (Prestasi)
+                        </label>
+                        <Input
+                          list="poomsae-taegeuk-suggestions"
+                          placeholder="Contoh: Taegeuk 8 Jang"
+                          value={newAthlete.poomsae_2}
+                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_2: e.target.value })}
+                          className="text-xs h-9 border-red-200 bg-red-50/20"
+                        />
+                      </div>
+                    </>
+                  )}
 
                   <div className="sm:col-span-2">
                     <label className="block font-bold text-gray-700 mb-1">
@@ -2833,6 +2924,9 @@ function AdminContent() {
                           <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">
                             {athleteBranchFilter === 'poomsae' ? 'Tingkatan & Partisipasi' : 'Tingkatan'}
                           </th>
+                          <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap min-w-[190px]">
+                            Nama Taegeuk / Gerakan
+                          </th>
                         </>
                       )}
                       <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap min-w-[150px]">Kontingen</th>
@@ -2912,6 +3006,66 @@ function AdminContent() {
                                     {a.level || (a.category_type === 'festival' ? 'pemula' : 'prestasi')}
                                   </Badge>
                                   <span className="text-[10px] text-gray-500 uppercase font-medium">{a.participation_type}</span>
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 align-middle border-r border-gray-200">
+                              {isSpeedKick ? (
+                                <span className="text-gray-400">—</span>
+                              ) : isPoomsaePrestasi ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-black text-gray-600 w-5 shrink-0">
+                                      G1
+                                    </span>
+                                    <Input
+                                      key={`${a.id}-p1-${a.poomsae_1 || ''}`}
+                                      list="poomsae-taegeuk-suggestions"
+                                      aria-label={`Nama Taegeuk 1 ${a.name}`}
+                                      defaultValue={a.poomsae_1 || ''}
+                                      onBlur={(e) => {
+                                        if (e.target.value.trim() !== (a.poomsae_1 || '')) {
+                                          handleUpdatePoomsaeName(a.id, 1, e.target.value);
+                                        }
+                                      }}
+                                      placeholder="Taegeuk 1 (Koryo...)"
+                                      className="text-[11px] h-7 w-40 bg-white border-gray-300"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
+                                      G2
+                                    </span>
+                                    <Input
+                                      key={`${a.id}-p2-${a.poomsae_2 || ''}`}
+                                      list="poomsae-taegeuk-suggestions"
+                                      aria-label={`Nama Taegeuk 2 ${a.name}`}
+                                      defaultValue={a.poomsae_2 || ''}
+                                      onBlur={(e) => {
+                                        if (e.target.value.trim() !== (a.poomsae_2 || '')) {
+                                          handleUpdatePoomsaeName(a.id, 2, e.target.value);
+                                        }
+                                      }}
+                                      placeholder="Taegeuk 2 (Taegeuk 8...)"
+                                      className="text-[11px] h-7 w-40 border-red-200 bg-white"
+                                    />
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <Input
+                                    key={`${a.id}-p1-${a.poomsae_1 || ''}`}
+                                    list="poomsae-taegeuk-suggestions"
+                                    aria-label={`Nama Taegeuk ${a.name}`}
+                                    defaultValue={a.poomsae_1 || ''}
+                                    onBlur={(e) => {
+                                      if (e.target.value.trim() !== (a.poomsae_1 || '')) {
+                                        handleUpdatePoomsaeName(a.id, 1, e.target.value);
+                                      }
+                                    }}
+                                    placeholder="Taegeuk 1 Jang..."
+                                    className="text-[11px] h-7 w-44 bg-white border-gray-300"
+                                  />
                                 </div>
                               )}
                             </td>
@@ -3104,7 +3258,7 @@ function AdminContent() {
                     })}
                     {filteredAthletes.length === 0 && (
                       <tr className="bg-white">
-                        <td colSpan={athleteBranchFilter === 'speed_kick' ? 9 : 8} className="py-8 text-center text-gray-500 text-xs">
+                        <td colSpan={9} className="py-8 text-center text-gray-500 text-xs">
                           Belum ada atlet terdaftar pada filter cabang/pencarian ini.
                         </td>
                       </tr>
@@ -3389,6 +3543,50 @@ function AdminContent() {
                           className="text-xs h-9"
                         />
                       </div>
+
+                      {editingAthleteBranch === 'poomsae' && editingAthlete.level === 'pemula' && (
+                        <div className="sm:col-span-2">
+                          <label className="block font-bold text-[#C8102E] mb-1">
+                            Nama Taegeuk / Gerakan (Pemula — 1 Gerakan)
+                          </label>
+                          <Input
+                            list="poomsae-taegeuk-suggestions"
+                            value={editingAthlete.poomsae_1 || ''}
+                            onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                            placeholder="Contoh: Taegeuk 1 Jang / Taegeuk 4 Jang"
+                            className="text-xs h-9"
+                          />
+                        </div>
+                      )}
+
+                      {editingAthleteBranch === 'poomsae' && editingAthlete.level !== 'pemula' && (
+                        <>
+                          <div>
+                            <label className="block font-bold text-[#C8102E] mb-1">
+                              Nama Taegeuk / Gerakan 1 (Prestasi)
+                            </label>
+                            <Input
+                              list="poomsae-taegeuk-suggestions"
+                              value={editingAthlete.poomsae_1 || ''}
+                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                              placeholder="Contoh: Koryo"
+                              className="text-xs h-9"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-[#C8102E] mb-1">
+                              Nama Taegeuk / Gerakan 2 (Prestasi)
+                            </label>
+                            <Input
+                              list="poomsae-taegeuk-suggestions"
+                              value={editingAthlete.poomsae_2 || ''}
+                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_2: e.target.value })}
+                              placeholder="Contoh: Taegeuk 8 Jang"
+                              className="text-xs h-9 border-red-200 bg-red-50/20"
+                            />
+                          </div>
+                        </>
+                      )}
 
                       <div className="sm:col-span-2">
                         <label className="block font-bold text-gray-700 mb-1">

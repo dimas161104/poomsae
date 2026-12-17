@@ -1055,16 +1055,23 @@ export default function JudgeStationPage() {
                   <>
                     {' · '}
                     <span>
-                      Gerakan 1: <strong className="text-slate-800">{activeMatch.poomsae_1}</strong>
+                      Gerakan 1:{' '}
+                      <strong className="text-slate-800">
+                        {(activeAthlete?.poomsae_1 || '').trim() || activeMatch.poomsae_1}
+                      </strong>
                     </span>
-                    {activeMatch.poomsae_2 && (
-                      <>
-                        {' · '}
-                        <span>
-                          Gerakan 2: <strong className="text-slate-800">{activeMatch.poomsae_2}</strong>
-                        </span>
-                      </>
-                    )}
+                    {formsCount === 2 &&
+                      ((activeAthlete?.poomsae_2 || '').trim() || activeMatch.poomsae_2) && (
+                        <>
+                          {' · '}
+                          <span>
+                            Gerakan 2:{' '}
+                            <strong className="text-slate-800">
+                              {(activeAthlete?.poomsae_2 || '').trim() || activeMatch.poomsae_2}
+                            </strong>
+                          </span>
+                        </>
+                      )}
                   </>
                 )}
               </span>
@@ -1085,7 +1092,9 @@ export default function JudgeStationPage() {
                       : 'Video yang tampil ditentukan oleh Operator'
                   }
                 >
-                  <span>{formUnitLabel} 1 ({activeMatch.poomsae_1 || 'Form 1'})</span>
+                  <span>
+                    {formUnitLabel} 1 ({(activeAthlete?.poomsae_1 || '').trim() || activeMatch.poomsae_1 || 'Form 1'})
+                  </span>
                   {activeFormTab === 1 && <span className="text-[9px] uppercase opacity-90">• Aktif</span>}
                   {isForm1Submitted && <span>✓</span>}
                 </div>
@@ -1101,7 +1110,9 @@ export default function JudgeStationPage() {
                       : 'Video yang tampil ditentukan oleh Operator'
                   }
                 >
-                  <span>{formUnitLabel} 2 ({activeMatch.poomsae_2 || 'Form 2'})</span>
+                  <span>
+                    {formUnitLabel} 2 ({(activeAthlete?.poomsae_2 || '').trim() || activeMatch.poomsae_2 || 'Form 2'})
+                  </span>
                   {activeFormTab === 2 && <span className="text-[9px] uppercase opacity-90">• Aktif</span>}
                   {isForm2Submitted && <span>✓</span>}
                 </div>
@@ -1127,8 +1138,8 @@ export default function JudgeStationPage() {
             <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-md bg-black/75 border border-white/20 text-white text-[11px] font-black tracking-wide uppercase backdrop-blur-xs">
               {formUnitLabel} {activeFormTab} ·{' '}
               {activeFormTab === 2
-                ? activeMatch.poomsae_2 || 'Form 2'
-                : activeMatch.poomsae_1 || 'Form 1'}
+                ? (activeAthlete?.poomsae_2 || '').trim() || activeMatch.poomsae_2 || 'Form 2'
+                : (activeAthlete?.poomsae_1 || '').trim() || activeMatch.poomsae_1 || 'Form 1'}
               {videoConfig.isSingleVideoTwoForms ? ' · 1 Video' : ''}
               {videoConfig.startSeconds ? ` · Mulai ${formatMinSecLabel(videoConfig.startSeconds)}` : ''}
             </div>

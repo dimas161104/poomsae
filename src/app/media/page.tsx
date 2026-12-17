@@ -278,8 +278,16 @@ export default function MediaProjectorPage() {
     `LAPANGAN ${selectedArena}`
   ).toUpperCase();
   const roundLabel = formatRoundLabel(currentMatch?.round);
+  const displayPoomsae1 = !isSpeedKick
+    ? (activeAthlete?.poomsae_1 || '').trim() || currentMatch?.poomsae_1?.trim() || ''
+    : '';
+  const displayPoomsae2 = !isSpeedKick && isTwoForms
+    ? (activeAthlete?.poomsae_2 || '').trim() || currentMatch?.poomsae_2?.trim() || ''
+    : '';
   const activePoomsaeName = !isSpeedKick
-    ? (activeForm === 2 ? currentMatch?.poomsae_2 : currentMatch?.poomsae_1)?.trim() || ''
+    ? activeForm === 2
+      ? displayPoomsae2
+      : displayPoomsae1
     : '';
   const actLabel = isSpeedKick
     ? 'Speed Kick'
@@ -602,9 +610,9 @@ export default function MediaProjectorPage() {
                             </span>
                           )}
                         </div>
-                        {currentMatch.poomsae_1 && (
+                        {displayPoomsae1 && (
                           <div className="text-[clamp(0.65rem,0.95vw,0.95rem)] font-bold text-[#F4EE26]/90 truncate mt-0.5">
-                            {currentMatch.poomsae_1}
+                            {displayPoomsae1}
                           </div>
                         )}
                         <div
@@ -641,9 +649,9 @@ export default function MediaProjectorPage() {
                             </span>
                           )}
                         </div>
-                        {currentMatch.poomsae_2 && (
+                        {displayPoomsae2 && (
                           <div className="text-[clamp(0.65rem,0.95vw,0.95rem)] font-bold text-[#60A5FA]/90 truncate mt-0.5">
-                            {currentMatch.poomsae_2}
+                            {displayPoomsae2}
                           </div>
                         )}
                         <div

@@ -365,6 +365,32 @@ export function parseWorkbookToAthletes(
         ? formatSpeedKickCategoryName(ageGroup, resolvedGender)
         : `Poomsae ${poomsaeStyle} ${ageGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
 
+      const poomsae1Raw = pickColumn(row, [
+        'nama_taegeuk',
+        'taegeuk',
+        'taegeuk_1',
+        'taegeuk1',
+        'poomsae_1',
+        'poomsae1',
+        'gerakan_1',
+        'gerakan1',
+        'nama_gerakan',
+        'nama_gerakan_1',
+        'jurus_1',
+        'jurus',
+      ]);
+      const poomsae2Raw = pickColumn(row, [
+        'nama_taegeuk_2',
+        'taegeuk_2',
+        'taegeuk2',
+        'poomsae_2',
+        'poomsae2',
+        'gerakan_2',
+        'gerakan2',
+        'nama_gerakan_2',
+        'jurus_2',
+      ]);
+
       const form2StartRaw = pickColumn(row, [
         'mulai_gerakan_2',
         'waktu_gerakan_2',
@@ -406,6 +432,11 @@ export function parseWorkbookToAthletes(
             ? youtubeUrl2.slice(0, 300)
             : null,
         form2_start_seconds: form2StartSeconds,
+        poomsae_1: !isSpeedKick && poomsae1Raw ? poomsae1Raw.slice(0, 120) : null,
+        poomsae_2:
+          !isSpeedKick && resolvedLevel === 'prestasi' && poomsae2Raw
+            ? poomsae2Raw.slice(0, 120)
+            : null,
         verification_status: 'menunggu',
         verification_notes: `Diimpor dari Excel (${sheetName})`,
         created_at: nowIso,
@@ -466,6 +497,8 @@ export function ImportAthletesModal({
         Kelompok_Usia: 'Senior',
         Tingkatan: 'Prestasi',
         Partisipasi: 'Individu',
+        Taegeuk_1: 'Koryo',
+        Taegeuk_2: 'Taegeuk 8 Jang',
         Kontingen: 'Pengcab Bandung',
         Provinsi: 'Jawa Barat',
         Gender: 'Putra',
@@ -475,12 +508,31 @@ export function ImportAthletesModal({
       },
       {
         Cabang: 'Poomsae',
+        Tipe_Poomsae: 'Recognized',
+        Nama: 'Rafi Pratama',
+        Nama_Partner: '',
+        Kelompok_Usia: 'Cadet',
+        Tingkatan: 'Pemula',
+        Partisipasi: 'Individu',
+        Taegeuk_1: 'Taegeuk 2 Jang',
+        Taegeuk_2: '',
+        Kontingen: 'Dojang Garuda',
+        Provinsi: 'DKI Jakarta',
+        Gender: 'Putra',
+        Sabuk: 'Geup 5',
+        YouTube_URL: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        YouTube_URL_2: '',
+      },
+      {
+        Cabang: 'Poomsae',
         Tipe_Poomsae: 'Freestyle',
         Nama: 'Dewi Sartika',
         Nama_Partner: 'Taufik Hidayat',
         Kelompok_Usia: 'Junior',
         Tingkatan: 'Prestasi',
         Partisipasi: 'Pair',
+        Taegeuk_1: 'Freestyle Video 1',
+        Taegeuk_2: 'Freestyle Video 2',
         Kontingen: 'Dojang Nusantara',
         Provinsi: 'DI Yogyakarta',
         Gender: 'Campuran',
@@ -522,6 +574,8 @@ export function ImportAthletesModal({
       { wch: 15 },
       { wch: 12 },
       { wch: 13 },
+      { wch: 18 },
+      { wch: 18 },
       { wch: 22 },
       { wch: 16 },
       { wch: 12 },
@@ -814,7 +868,7 @@ export function ImportAthletesModal({
                 • <strong>Filter Cabang &amp; Anti-Duplikat Otomatis:</strong> Anda dapat memilih impor <strong>Semua</strong>, <strong>Poomsae Saja</strong>, atau <strong>Speed Kicking Saja</strong>. Peserta yang sudah terdaftar di cabang yang sama akan otomatis dilewati (atlet dengan nama sama di dua cabang berbeda tetap masuk sebagai 2 entri terpisah).
               </p>
               <p>
-                • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
+                • <strong>Kolom Poomsae:</strong> <code>Cabang</code>, <code>Tipe_Poomsae</code> (Recognized/Freestyle), <code>Nama</code> (wajib), <code>Nama_Partner</code> (Pair), <code>Kelompok_Usia</code>, <code>Tingkatan</code> (Prestasi/Pemula), <code>Partisipasi</code> (Individu/Pair), <code>Taegeuk_1</code> (Pemula 1 nama, Prestasi 2 nama), <code>Taegeuk_2</code> (Prestasi), <code>Kontingen</code>, <code>Provinsi</code>, <code>Gender</code>, <code>Sabuk</code>, <code>YouTube_URL</code>, <code>YouTube_URL_2</code>.
               </p>
               <p>
                 • <strong>Kolom Speed Kicking:</strong> <code>Cabang</code>, <code>Nama</code> (wajib), <code>Kelompok_Usia</code>, <code>Gender</code>, <code>Sabuk</code>, <code>Kontingen</code>, <code>Provinsi</code>, <code>YouTube_URL</code> (tanpa kolom <code>Tingkatan</code>; jika kosong/tidak ada tetap diterima otomatis).
@@ -981,9 +1035,18 @@ export function ImportAthletesModal({
                               {isSpeedKickEntry(a) || !a.level ? (
                                 <span className="text-gray-400">—</span>
                               ) : (
-                                <Badge variant="secondary" className="text-[10px] uppercase">
-                                  {a.level}
-                                </Badge>
+                                <div className="space-y-0.5">
+                                  <Badge variant="secondary" className="text-[10px] uppercase">
+                                    {a.level}
+                                  </Badge>
+                                  {(a.poomsae_1 || a.poomsae_2) && (
+                                    <div className="text-[10px] font-semibold text-gray-600">
+                                      {[a.poomsae_1, a.level === 'prestasi' ? a.poomsae_2 : null]
+                                        .filter(Boolean)
+                                        .join(' • ')}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </td>
                           )}

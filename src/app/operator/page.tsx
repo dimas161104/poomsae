@@ -27,13 +27,13 @@ import {
   groupPrestasiAthletes,
   groupPemulaByClass,
   groupSpeedKickAthletes,
-  getPoomsaeStyle,
   evaluatePemulaPoolStandings,
   evaluateSpeedKickPoolStandings,
   evaluatePrestasiClassProgress,
   getRequiredFormsCount,
   isPrestasiTwoVideoTarget,
   resolveJudgeVideoConfig,
+  resolveAthletePoomsaeNames,
 } from '@/lib/bracket-logic';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 import {
@@ -139,27 +139,11 @@ function createOperatorMatch(
   }
 ): Match {
   const nowIso = new Date().toISOString();
-  const isSpeedKick = ath.category_type === 'speed_kick';
-  const isFreestyle = !isSpeedKick && getPoomsaeStyle(ath.category_name) === 'Freestyle';
   const formsCount: 1 | 2 = getRequiredFormsCount(ath);
   const initialActiveForm: 1 | 2 = formsCount === 2 && options.activeForm === 2 ? 2 : 1;
-  const poomsae1 = isSpeedKick
-    ? 'Speed Kicking 60 Detik'
-    : isFreestyle
-      ? formsCount === 2
-        ? 'Freestyle Video 1'
-        : 'Freestyle Poomsae'
-      : ath.level === 'pemula'
-        ? 'Taegeuk 1 Jang'
-        : 'Koryo';
-  const poomsae2 =
-    formsCount === 2
-      ? isFreestyle
-        ? 'Freestyle Video 2'
-        : ath.level === 'pemula'
-          ? 'Taegeuk 2 Jang'
-          : 'Taegeuk 8 Jang'
-      : undefined;
+  const resolvedPoomsae = resolveAthletePoomsaeNames(ath, formsCount);
+  const poomsae1 = resolvedPoomsae.poomsae_1;
+  const poomsae2 = resolvedPoomsae.poomsae_2;
 
   return {
     id: `match-op-${Date.now()}-${options.indexOffset ?? 0}-${cleanIdPart(ath.id)}`,
@@ -537,8 +521,10 @@ export default function OperatorPage() {
                               type="button"
                               onClick={() => {
                                 dbService.setActiveForm(currentMatch.id, fNum);
+                                const formName1 = (currentLiveAthlete?.poomsae_1 || '').trim() || currentMatch.poomsae_1;
+                                const formName2 = (currentLiveAthlete?.poomsae_2 || '').trim() || currentMatch.poomsae_2 || 'Gerakan 2';
                                 setAlertMsg(
-                                  `Gerakan ${fNum} (${fNum === 1 ? currentMatch.poomsae_1 : currentMatch.poomsae_2 || 'Gerakan 2'})${g2TimeLabel ? ` mulai ${g2TimeLabel}` : ''} diaktifkan di Console Wasit & Media Lapangan ${selectedArena}.`
+                                  `Gerakan ${fNum} (${fNum === 1 ? formName1 : formName2})${g2TimeLabel ? ` mulai ${g2TimeLabel}` : ''} diaktifkan di Console Wasit & Media Lapangan ${selectedArena}.`
                                 );
                               }}
                               className={`px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer transition-all inline-flex items-center gap-1.5 ${

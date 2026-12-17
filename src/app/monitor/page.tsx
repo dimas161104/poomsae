@@ -343,9 +343,13 @@ export default function MonitorPage() {
                           LAPANGAN {selectedArena} • PARTAI #{currentMatch.match_number}
                           {!isSpeedKick &&
                             ` • GERAKAN ${activeForm}${
-                              (activeForm === 2 ? currentMatch.poomsae_2 : currentMatch.poomsae_1)
-                                ? ` (${activeForm === 2 ? currentMatch.poomsae_2 : currentMatch.poomsae_1})`
-                                : ''
+                              (() => {
+                                const name =
+                                  activeForm === 2
+                                    ? (currentAthlete?.poomsae_2 || '').trim() || currentMatch.poomsae_2
+                                    : (currentAthlete?.poomsae_1 || '').trim() || currentMatch.poomsae_1;
+                                return name ? ` (${name})` : '';
+                              })()
                             }`}
                         </Badge>
                         <h2 className="text-xl md:text-2xl font-black">{currentMatch.athlete?.name}</h2>

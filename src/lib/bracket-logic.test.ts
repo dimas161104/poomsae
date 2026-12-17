@@ -8,6 +8,7 @@ import {
   computeMediaMovementSummary,
   calculateMatchFinalScore,
   processCutoffAndGenerateFinals,
+  resolveAthletePoomsaeNames,
 } from './bracket-logic';
 import {
   parseYouTubeTimestampSeconds,
@@ -420,4 +421,50 @@ test('resolveJudgeVideoConfig seeks single video at form2_start_seconds when con
     'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&enablejsapi=1&rel=0&start=85'
   );
 });
+
+test('resolveAthletePoomsaeNames uses 1 Taegeuk for Pemula and 2 Taegeuks for Prestasi', () => {
+  const pemulaCustom = resolveAthletePoomsaeNames({
+    category_type: 'festival',
+    category_name: 'Poomsae Recognized Cadet Putra Pemula Individu',
+    level: 'pemula',
+    poomsae_1: 'Taegeuk 4 Jang',
+    poomsae_2: 'Should Be Ignored',
+  });
+  assert.deepEqual(pemulaCustom, {
+    poomsae_1: 'Taegeuk 4 Jang',
+    poomsae_2: undefined,
+  });
+
+  const pemulaDefault = resolveAthletePoomsaeNames({
+    category_type: 'festival',
+    level: 'pemula',
+  });
+  assert.deepEqual(pemulaDefault, {
+    poomsae_1: 'Taegeuk 1 Jang',
+    poomsae_2: undefined,
+  });
+
+  const prestasiCustom = resolveAthletePoomsaeNames({
+    category_type: 'prestasi',
+    category_name: 'Poomsae Recognized Junior Putra Prestasi Individu',
+    level: 'prestasi',
+    poomsae_1: 'Taebaek',
+    poomsae_2: 'Pyongwon',
+  });
+  assert.deepEqual(prestasiCustom, {
+    poomsae_1: 'Taebaek',
+    poomsae_2: 'Pyongwon',
+  });
+
+  const prestasiDefault = resolveAthletePoomsaeNames({
+    category_type: 'prestasi',
+    category_name: 'Poomsae Recognized Senior Putri Prestasi Individu',
+    level: 'prestasi',
+  });
+  assert.deepEqual(prestasiDefault, {
+    poomsae_1: 'Koryo',
+    poomsae_2: 'Taegeuk 8 Jang',
+  });
+});
+
 
