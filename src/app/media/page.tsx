@@ -606,7 +606,7 @@ export default function MediaProjectorPage() {
                         >
                           {mediaSummary.form1Score !== null
                             ? mediaSummary.form1Score.toFixed(3)
-                            : '-.---'}
+                            : '0.00'}
                         </div>
                         <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
                           {mediaSummary.form1Score !== null
@@ -640,7 +640,7 @@ export default function MediaProjectorPage() {
                         >
                           {mediaSummary.form2Score !== null
                             ? mediaSummary.form2Score.toFixed(3)
-                            : '-.---'}
+                            : '0.00'}
                         </div>
                         <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
                           {mediaSummary.form2Score !== null
@@ -667,13 +667,13 @@ export default function MediaProjectorPage() {
                         >
                           {mediaSummary.finalScore !== null
                             ? mediaSummary.finalScore.toFixed(3)
-                            : '-.---'}
+                            : '0.00'}
                         </div>
-                        <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400">
-                          {mediaSummary.finalScore !== null
-                            ? 'Rata-rata 2 Gerakan'
-                            : 'Menunggu 2 Gerakan'}
-                        </div>
+                        {mediaSummary.finalScore !== null && (
+                          <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400">
+                            Rata-rata 2 Gerakan
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

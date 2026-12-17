@@ -267,7 +267,7 @@ export function computeMediaMovementSummary(
       activeSubmittedCount: 0,
       isMainScoreReady: false,
       mainScoreDisplay: '0.00',
-      mainScoreCaption: 'MENUNGGU PARTAI',
+      mainScoreCaption: '',
     };
   }
 
@@ -285,7 +285,7 @@ export function computeMediaMovementSummary(
         activeSubmittedCount: submittedCount,
         isMainScoreReady: false,
         mainScoreDisplay: '0.00',
-        mainScoreCaption: `MENUNGGU PENILAIAN JURI (${submittedCount}/${totalJudges})`,
+        mainScoreCaption: '',
       };
     }
     const sumPts = positions.reduce((acc, pos) => acc + (skScores[pos]?.total_points || 0), 0);
@@ -333,9 +333,7 @@ export function computeMediaMovementSummary(
       activeSubmittedCount,
       isMainScoreReady: false,
       mainScoreDisplay: '0.00',
-      mainScoreCaption: isTwoForms
-        ? `MENUNGGU PENILAIAN GERAKAN ${activeForm} (${activeSubmittedCount}/${totalJudges} JURI)`
-        : `MENUNGGU PENILAIAN JURI (${activeSubmittedCount}/${totalJudges})`,
+      mainScoreCaption: '',
     };
   }
 

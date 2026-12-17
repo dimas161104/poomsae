@@ -152,10 +152,8 @@ export default function MonitorPage() {
         ) / 100
       : null;
 
-  let displayedFinalText = isSpeedKick ? '--.--' : '-.---';
-  let finalScoreSubtitle = currentMatch
-    ? `Menunggu Penilaian Juri (${activeSubmittedCount}/${requiredJudgeCount})`
-    : '';
+  let displayedFinalText = '0.00';
+  let finalScoreSubtitle = '';
 
   if (currentMatch && allActiveJudgesSubmitted) {
     if (isSpeedKick && speedAverage !== null) {
@@ -362,13 +360,11 @@ export default function MonitorPage() {
                       >
                         {displayedFinalText}
                       </div>
-                      <p
-                        className={`text-[11px] font-bold mt-1 ${
-                          allActiveJudgesSubmitted ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {finalScoreSubtitle}
-                      </p>
+                      {finalScoreSubtitle && (
+                        <p className="text-[11px] font-bold mt-1 text-emerald-400">
+                          {finalScoreSubtitle}
+                        </p>
+                      )}
                     </div>
                   </div>
 
