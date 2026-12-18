@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   LogOut,
   Tv,
+  Lock,
 } from 'lucide-react';
 import { MiniMediaPreview } from '@/components/shared/mini-media-preview';
 import { Button } from '@/components/ui/button';
@@ -235,10 +236,12 @@ export default function JudgeStationPage() {
   const [history2, setHistory2] = useState<string[]>([]);
 
   // Poomsae Variant Selection (Recognized standard vs Freestyle WT 6.0 + 4.0)
-  const [poomsaeVariantOverride, setPoomsaeVariantOverride] = useState<'recognized' | 'freestyle' | null>(null);
-  const matchIsFreestyle = isFreestyleMatch(activeMatch, activeAthlete);
-  const poomsaeVariant: 'recognized' | 'freestyle' =
-    poomsaeVariantOverride ?? (matchIsFreestyle ? 'freestyle' : 'recognized');
+  // Strictly automated based on the athlete's category/match
+  const matchIsFreestyle =
+    isFreestyleMatch(activeMatch, activeAthlete) ||
+    Boolean(activeMatch?.scores?.form1_scores?.[judgePosition]?.is_freestyle) ||
+    Boolean(activeMatch?.scores?.form2_scores?.[judgePosition]?.is_freestyle);
+  const poomsaeVariant: 'recognized' | 'freestyle' = matchIsFreestyle ? 'freestyle' : 'recognized';
 
   // Freestyle Scoring State (Form 1)
   const [fsTech1, setFsTech1] = useState<FreestyleTechValues>(DEFAULT_FS_TECH);
@@ -382,11 +385,9 @@ export default function JudgeStationPage() {
           setActiveFormTab(operatorForm);
           setConfirmOpen(false);
           setSubmitNotice(null);
-          setPoomsaeVariantOverride(null);
 
           if (existingForm1) {
             if (existingForm1.is_freestyle) {
-              setPoomsaeVariantOverride('freestyle');
               if (existingForm1.freestyle_technical) {
                 setFsTech1({
                   jumpSideKick: existingForm1.freestyle_technical.jump_side_kick ?? 0.60,
@@ -430,7 +431,6 @@ export default function JudgeStationPage() {
 
           if (existingForm2) {
             if (existingForm2.is_freestyle) {
-              setPoomsaeVariantOverride('freestyle');
               if (existingForm2.freestyle_technical) {
                 setFsTech2({
                   jumpSideKick: existingForm2.freestyle_technical.jump_side_kick ?? 0.60,
@@ -495,9 +495,6 @@ export default function JudgeStationPage() {
               const savedDraft = localStorage.getItem(draftKey);
               if (savedDraft) {
                 const parsed = JSON.parse(savedDraft);
-                if (parsed.poomsaeVariantOverride) {
-                  setPoomsaeVariantOverride(parsed.poomsaeVariantOverride);
-                }
                 if (!existingForm1 && parsed.form1) {
                   setAccuracy1(parsed.form1.accuracy ?? 4.00);
                   setMinorCount1(parsed.form1.minorCount ?? 0);
@@ -916,7 +913,7 @@ export default function JudgeStationPage() {
       try {
         const draftKey = `poomsae_draft_${activeMatch.id}_${judgePosition}`;
         const draft = {
-          poomsaeVariantOverride,
+          poomsaeVariant,
           form1: { accuracy: accuracy1, minorCount: minorCount1, majorCount: majorCount1, speedPower: speedPower1, rhythmTempo: rhythmTempo1, expression: expression1, gamjeomCount: gamjeomCount1 },
           form2: { accuracy: accuracy2, minorCount: minorCount2, majorCount: majorCount2, speedPower: speedPower2, rhythmTempo: rhythmTempo2, expression: expression2, gamjeomCount: gamjeomCount2 },
           fs1: { tech: fsTech1, pres: fsPres1 },
@@ -931,7 +928,7 @@ export default function JudgeStationPage() {
     return () => clearTimeout(timeout);
   }, [accuracy1, minorCount1, majorCount1, speedPower1, rhythmTempo1, expression1, gamjeomCount1,
       accuracy2, minorCount2, majorCount2, speedPower2, rhythmTempo2, expression2, gamjeomCount2,
-      fsTech1, fsPres1, fsTech2, fsPres2, poomsaeVariantOverride,
+      fsTech1, fsPres1, fsTech2, fsPres2, poomsaeVariant,
       punches, bodyKicks, headKicks, spinHeadKicks, hasEvaluatedForm2,
       isSubmitted, activeMatch, judgePosition]);
 
@@ -1553,7 +1550,7 @@ export default function JudgeStationPage() {
       <section className="shrink-0 px-2 lg:px-3 pb-2 pt-0">
         {mode === 'poomsae' ? (
           <div className="space-y-1.5">
-            {/* Format Bar & Toggle (Recognized vs Freestyle WT) */}
+            {/* Format Bar & Toggle (Recognized vs Freestyle WT) - Automatically Locked to Match Category */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 bg-slate-100/90 px-2.5 py-1 rounded-lg border border-slate-200">
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
@@ -1562,34 +1559,53 @@ export default function JudgeStationPage() {
                 <div className="flex items-center bg-white p-0.5 rounded-md border border-slate-300 shadow-2xs">
                   <button
                     type="button"
-                    onClick={() => setPoomsaeVariantOverride('recognized')}
-                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all cursor-pointer ${
+                    disabled={poomsaeVariant !== 'recognized'}
+                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all ${
                       poomsaeVariant === 'recognized'
-                        ? 'bg-[#C8102E] text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#C8102E] text-white shadow-xs cursor-default'
+                        : 'text-slate-400 bg-slate-100 opacity-35 cursor-not-allowed select-none'
                     }`}
+                    title={
+                      poomsaeVariant === 'recognized'
+                        ? 'Format Recognized aktif otomatis sesuai kategori atlet'
+                        : 'Nonaktif: Kategori atlet saat ini bukan Recognized'
+                    }
                   >
                     Recognized (Standar PBTI)
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPoomsaeVariantOverride('freestyle')}
-                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all cursor-pointer ${
+                    disabled={poomsaeVariant !== 'freestyle'}
+                    className={`px-2.5 h-6 rounded text-[10px] font-black transition-all ${
                       poomsaeVariant === 'freestyle'
-                        ? 'bg-[#C8102E] text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#C8102E] text-white shadow-xs cursor-default'
+                        : 'text-slate-400 bg-slate-100 opacity-35 cursor-not-allowed select-none'
                     }`}
+                    title={
+                      poomsaeVariant === 'freestyle'
+                        ? 'Format Freestyle aktif otomatis sesuai kategori atlet'
+                        : 'Nonaktif: Kategori atlet saat ini bukan Freestyle'
+                    }
                   >
                     Freestyle (WT 6.0 + 4.0)
                   </button>
                 </div>
+                <span className="text-[10px] font-bold text-slate-500 bg-slate-200/90 px-2 py-0.5 rounded flex items-center gap-1">
+                  <Lock className="h-2.5 w-2.5 text-slate-600 shrink-0" />
+                  <span>Otomatis Sesuai Kategori</span>
+                </span>
               </div>
 
               <div className="flex items-center gap-2 text-[10px]">
-                {matchIsFreestyle && (
-                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold border border-amber-300 flex items-center gap-1">
+                {matchIsFreestyle ? (
+                  <span className="px-2 py-0.5 rounded bg-fuchsia-100 text-fuchsia-800 font-bold border border-fuchsia-300 flex items-center gap-1">
                     <span>✨</span>
-                    <span>Kategori Terdeteksi: Freestyle</span>
+                    <span>Kategori Terdeteksi: Freestyle (Aktif Otomatis)</span>
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded bg-red-50 text-[#C8102E] font-bold border border-red-200 flex items-center gap-1">
+                    <span>🥋</span>
+                    <span>Kategori Terdeteksi: Recognized (Aktif Otomatis)</span>
                   </span>
                 )}
                 {poomsaeVariant === 'freestyle' ? (

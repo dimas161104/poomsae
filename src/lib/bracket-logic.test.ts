@@ -733,6 +733,8 @@ test('17. Freestyle Poomsae: Technical=6.0, Presentation=4.0, Gamjeom and averag
   assert.equal(isFreestyleMatch({ category_name: 'Freestyle Poomsae Senior Putra' } as Match), true);
   assert.equal(isFreestyleMatch({ category_name: 'Prestasi Cadet Putri' } as Match), false);
   assert.equal(isFreestyleMatch(undefined, { category_name: 'Individu Freestyle Putri' } as Athlete), true);
+  assert.equal(isFreestyleMatch({ poomsae_1: 'Freestyle Video 1' } as Match), true);
+  assert.equal(isFreestyleMatch({ scores: { form1_scores: { J1: { is_freestyle: true } } } } as unknown as Match), true);
 
   // Normalize single judge freestyle score detail
   const rawFsDetail: ScoreDetail = {

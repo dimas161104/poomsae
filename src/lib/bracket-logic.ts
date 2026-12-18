@@ -1076,11 +1076,21 @@ export function getPoomsaeStyle(categoryName?: string | null): PoomsaeStyle {
 }
 
 export function isFreestyleMatch(match?: Match, athlete?: Athlete): boolean {
+  const hasFreestyleScore =
+    Boolean(Object.values(match?.scores?.form1_scores || {}).some((s) => s?.is_freestyle)) ||
+    Boolean(Object.values(match?.scores?.form2_scores || {}).some((s) => s?.is_freestyle));
+
+  if (hasFreestyleScore) return true;
+
   const textHints = [
     match?.category_name,
     match?.group_name,
+    match?.poomsae_1,
+    match?.poomsae_2,
     athlete?.category_name,
     match?.athlete?.category_name,
+    athlete?.poomsae_1,
+    athlete?.poomsae_2,
   ]
     .filter(Boolean)
     .join(' ')
