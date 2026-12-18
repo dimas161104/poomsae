@@ -647,6 +647,38 @@ export function calculateMatchFinalScore(
   form2Score: number | null;
   allJudgesAverage: number | null;
 } {
+  const isSpeed = match.category_type === 'speed_kick';
+  if (isSpeed) {
+    const skMap = match.scores?.speed_kick_scores || {};
+    const allowedSet = allowedPositions
+      ? new Set(allowedPositions.map((p) => p.toUpperCase()))
+      : null;
+    const entries = Object.entries(skMap).filter(([k, s]) => {
+      if (!s || typeof s.total_points !== 'number') return false;
+      if (allowedSet && !allowedSet.has(k.toUpperCase())) return false;
+      return true;
+    });
+    if (entries.length === 0) {
+      const fallback = match.speed_kick_total_points ?? match.final_score ?? null;
+      return {
+        finalScore: fallback,
+        exactFinalScore: fallback,
+        form1Score: null,
+        form2Score: null,
+        allJudgesAverage: fallback,
+      };
+    }
+    const sum = entries.reduce((acc, [, s]) => acc + (s.total_points || 0), 0);
+    const avg = roundTo2(sum / entries.length);
+    return {
+      finalScore: avg,
+      exactFinalScore: avg,
+      form1Score: null,
+      form2Score: null,
+      allJudgesAverage: avg,
+    };
+  }
+
   const form1Result = calculateFormScore(match.scores?.form1_scores || {}, settings, allowedPositions);
   const form2Result = calculateFormScore(match.scores?.form2_scores || {}, settings, allowedPositions);
 
