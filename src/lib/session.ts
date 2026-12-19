@@ -1,6 +1,6 @@
 'use client';
 
-export type PortalRole = 'admin' | 'operator' | 'juri' | 'media';
+export type PortalRole = 'admin' | 'operator' | 'juri' | 'media' | 'td';
 
 export interface AdminSession {
   email: string;
@@ -25,11 +25,20 @@ export interface MediaSession {
   arena: 'A' | 'B' | 'C' | 'D';
 }
 
+export interface TDSession {
+  name: string;
+  judge_code?: string;
+  pin?: string;
+  arena?: 'A' | 'B' | 'C' | 'D' | 'ALL';
+  loggedIn: boolean;
+}
+
 export type RoleSessionMap = {
   admin: AdminSession;
   operator: OperatorSession;
   juri: JudgeSession;
   media: MediaSession;
+  td: TDSession;
 };
 
 const COOKIE_KEYS: Record<PortalRole, string> = {
@@ -37,6 +46,7 @@ const COOKIE_KEYS: Record<PortalRole, string> = {
   operator: 'operator_session',
   juri: 'judge_session',
   media: 'monitor_session',
+  td: 'td_session',
 };
 
 const STORAGE_PREFIX = 'poomsae_session_';
@@ -155,6 +165,11 @@ export function getRoleSession<R extends PortalRole>(role: R): RoleSessionMap[R]
 
 export function hasRoleAccess(requiredRole: PortalRole): boolean {
   if (getRoleSession(requiredRole) !== null) return true;
+  if (requiredRole === 'td') {
+    if (getRoleSession('admin') !== null) return true;
+    const juriSession = getRoleSession('juri');
+    if (juriSession && juriSession.position === 'cadangan') return true;
+  }
   if (requiredRole !== 'admin' && getRoleSession('admin') !== null) return true;
   return false;
 }
@@ -167,7 +182,7 @@ export function getActiveRole(): PortalRole | null {
       const stored =
         window.localStorage.getItem(`${STORAGE_PREFIX}active_role`) ||
         window.sessionStorage.getItem(`${STORAGE_PREFIX}active_role`);
-      if (stored === 'admin' || stored === 'operator' || stored === 'juri' || stored === 'media') {
+      if (stored === 'admin' || stored === 'operator' || stored === 'juri' || stored === 'media' || stored === 'td') {
         memoryActiveRole = stored;
         return stored;
       }
@@ -177,7 +192,7 @@ export function getActiveRole(): PortalRole | null {
   }
 
   const cookieRole = readCookie('user_role');
-  if (cookieRole === 'admin' || cookieRole === 'operator' || cookieRole === 'juri' || cookieRole === 'media') {
+  if (cookieRole === 'admin' || cookieRole === 'operator' || cookieRole === 'juri' || cookieRole === 'media' || cookieRole === 'td') {
     memoryActiveRole = cookieRole;
     return cookieRole;
   }
@@ -186,7 +201,7 @@ export function getActiveRole(): PortalRole | null {
 }
 
 export function clearAllSessions() {
-  const roles: PortalRole[] = ['admin', 'operator', 'juri', 'media'];
+  const roles: PortalRole[] = ['admin', 'operator', 'juri', 'media', 'td'];
   memoryActiveRole = null;
 
   for (const role of roles) {

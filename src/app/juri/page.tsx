@@ -16,6 +16,7 @@ import {
   LogOut,
   Tv,
   Lock,
+  Award,
 } from 'lucide-react';
 import { MiniMediaPreview } from '@/components/shared/mini-media-preview';
 import { Button } from '@/components/ui/button';
@@ -1265,7 +1266,18 @@ export default function JudgeStationPage() {
             </p>
           </div>
           <DialogFooter className="gap-2">
-            <Button
+            {judgePosition === 'cadangan' && (
+            <Link
+              href="/td"
+              className="h-7 px-2.5 rounded-md bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-[11px] inline-flex items-center gap-1 shadow-xs transition-colors shrink-0"
+              title="Buka Portal Technical Delegate (Statistik, Rekap, Media, Video)"
+            >
+              <Award className="h-3.5 w-3.5" />
+              <span>Portal TD</span>
+            </Link>
+          )}
+
+          <Button
               variant="secondary"
               size="sm"
               disabled={isSubmitting}
