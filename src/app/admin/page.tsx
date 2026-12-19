@@ -2707,6 +2707,16 @@ function AdminContent() {
                     />
                   </div>
 
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">ID Bagan / Kategori (File Sumber)</label>
+                    <Input 
+                      placeholder="ID Bagan" 
+                      value={newAthlete.idbagan} 
+                      onChange={e => setNewAthlete({ ...newAthlete, idbagan: e.target.value })} 
+                      className="text-xs h-9 font-mono"
+                    />
+                  </div>
+
                   {activeFormBranch === 'poomsae' && newAthlete.level === 'pemula' && (
                     <div className="sm:col-span-2">
                       <label className="block font-bold text-[#C8102E] mb-1">
