@@ -3227,7 +3227,7 @@ function AdminContent() {
                           )}
                           {athleteBranchFilter !== 'speed_kick' && (
                             <div className="text-[10px] text-gray-500 mt-0.5">
-                              {[a.age_group, a.gender, a.dan_level].filter(Boolean).join(' • ')}
+                              {[a.age_group, a.gender].filter(Boolean).join(' • ')}
                             </div>
                           )}
                         </td>
