@@ -665,6 +665,26 @@ export default function OperatorPage() {
                     >
                       Reset Layar
                     </Button>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        if (!currentMatch) return;
+                        if (!window.confirm(`Yakin ingin mereset hasil penilaian untuk atlet "${currentLiveAthlete?.name || '-'}" (Partai #${currentMatch.match_number})?`)) return;
+                        const res = await dbService.clearMatchScore(currentMatch.id);
+                        if (res.error) {
+                          setAlertMsg(`Gagal mereset penilaian: ${res.error}`);
+                        } else {
+                          setAlertMsg(`Penilaian untuk partai #${currentMatch.match_number} berhasil direset dan siap dinilai ulang.`);
+                        }
+                      }}
+                      className="h-8 text-xs font-bold border-amber-300 text-amber-800 hover:bg-amber-50"
+                      title="Reset / hapus hasil penilaian partai aktif ini agar bisa dinilai ulang"
+                    >
+                      Reset Penilaian
+                    </Button>
                   </div>
 
                   {currentVideoConfig.videoUrl && (
