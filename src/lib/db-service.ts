@@ -2295,8 +2295,14 @@ class DataService {
     this.matches = this.matches.map((m) => {
       if (m.arena_code === arenaCode) {
         const isTarget = m.id === matchId;
+        const freshAthlete = m.athlete_id ? this.athletes.find((a) => a.id === m.athlete_id) : m.athlete;
+        const categoryName = freshAthlete?.category_name || m.category_name;
         return {
           ...m,
+          athlete: freshAthlete || m.athlete,
+          category_name: categoryName,
+          category_type: freshAthlete?.category_type || m.category_type,
+          level: freshAthlete?.level || m.level,
           is_current: isTarget,
           status: isTarget ? 'aktif' : m.status === 'selesai' ? 'selesai' : 'menunggu',
           active_form: isTarget ? targetForm : m.active_form,
