@@ -280,9 +280,14 @@ export default function OperatorPage() {
   const [prestasiAgeFilter, setPrestasiAgeFilter] = useState<string>('ALL');
   const [prestasiGenderFilter, setPrestasiGenderFilter] = useState<'ALL' | 'Putra' | 'Putri' | 'Campuran'>('ALL');
   const [prestasiDrawFilter, setPrestasiDrawFilter] = useState<'ALL' | 'DRAWN' | 'UNDRAWN'>('ALL');
+  const [prestasiStyleFilter, setPrestasiStyleFilter] = useState<'ALL' | 'Recognized' | 'Freestyle'>('ALL');
+  const [prestasiParticipationFilter, setPrestasiParticipationFilter] = useState<'ALL' | 'individu' | 'pair'>('ALL');
 
   // Pemula status filter
   const [pemulaStatusFilter, setPemulaStatusFilter] = useState<'ALL' | 'UNSCORED' | 'SCORED'>('ALL');
+  const [pemulaAgeFilter, setPemulaAgeFilter] = useState<string>('ALL');
+  const [pemulaStyleFilter, setPemulaStyleFilter] = useState<'ALL' | 'Recognized' | 'Freestyle'>('ALL');
+  const [pemulaParticipationFilter, setPemulaParticipationFilter] = useState<'ALL' | 'individu' | 'pair'>('ALL');
 
   // Direct athlete picker filters
   const [athleteSearch, setAthleteSearch] = useState('');
@@ -412,11 +417,15 @@ export default function OperatorPage() {
   // Bracket groupings (Prestasi grouped by Gender & Kelompok Umur + Drawing Urutan Tampil)
   const prestasiClasses = groupPrestasiAthletes(athletes, bracketDrawings);
   const availablePrestasiAges = Array.from(new Set(prestasiClasses.map((c) => c.ageGroup)));
+  const hasPairData = prestasiClasses.some((c) => c.participationType === 'pair');
+  const hasFreestyleData = prestasiClasses.some((c) => c.poomsaeStyle === 'Freestyle');
   const filteredPrestasiClasses = prestasiClasses.filter((cls) => {
     if (prestasiGenderFilter !== 'ALL' && cls.gender !== prestasiGenderFilter) return false;
     if (prestasiAgeFilter !== 'ALL' && cls.ageGroup !== prestasiAgeFilter) return false;
     if (prestasiDrawFilter === 'DRAWN' && !cls.isDrawn) return false;
     if (prestasiDrawFilter === 'UNDRAWN' && cls.isDrawn) return false;
+    if (prestasiStyleFilter !== 'ALL' && cls.poomsaeStyle !== prestasiStyleFilter) return false;
+    if (prestasiParticipationFilter !== 'ALL' && cls.participationType !== prestasiParticipationFilter) return false;
     return true;
   });
   const prestasiClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
@@ -426,7 +435,14 @@ export default function OperatorPage() {
     }))
     .filter((section) => section.classes.length > 0);
 
-  const pemulaClasses = groupPemulaByClass(athletes, bracketDrawings);
+  const rawPemulaClasses = groupPemulaByClass(athletes, bracketDrawings);
+  const availablePemulaAges = Array.from(new Set(rawPemulaClasses.map((c) => c.ageGroup)));
+  const pemulaClasses = rawPemulaClasses.filter((cls) => {
+    if (pemulaAgeFilter !== 'ALL' && cls.ageGroup !== pemulaAgeFilter) return false;
+    if (pemulaStyleFilter !== 'ALL' && cls.poomsaeStyle !== pemulaStyleFilter) return false;
+    if (pemulaParticipationFilter !== 'ALL' && cls.participationType !== pemulaParticipationFilter) return false;
+    return true;
+  });
   const pemulaPools = pemulaClasses.flatMap((c) => c.pools);
   const pemulaClassesByGender = (['Putra', 'Putri', 'Campuran'] as const)
     .map((gender) => ({
@@ -772,7 +788,7 @@ export default function OperatorPage() {
 
                 <CardContent className="space-y-4">
                   {/* Filters */}
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-gray-50 p-3 rounded-2xl border border-gray-200 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 bg-gray-50 p-3 rounded-2xl border border-gray-200 text-xs">
                     <div>
                       <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
                         Jenis Kelamin (Gender)
@@ -800,12 +816,46 @@ export default function OperatorPage() {
                         onChange={(e) => setPrestasiAgeFilter(e.target.value)}
                         className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
                       >
-                        <option value="ALL">Semua Kelompok Umur ({availablePrestasiAges.length})</option>
+                        <option value="ALL">Semua Umur ({availablePrestasiAges.length})</option>
                         {availablePrestasiAges.map((age) => (
                           <option key={age} value={age}>
                             {age}
                           </option>
                         ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Gaya Poomsae
+                      </label>
+                      <select
+                        value={prestasiStyleFilter}
+                        onChange={(e) =>
+                          setPrestasiStyleFilter(e.target.value as 'ALL' | 'Recognized' | 'Freestyle')
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Semua Gaya</option>
+                        <option value="Recognized">Recognized</option>
+                        <option value="Freestyle">Freestyle</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Partisipasi
+                      </label>
+                      <select
+                        value={prestasiParticipationFilter}
+                        onChange={(e) =>
+                          setPrestasiParticipationFilter(e.target.value as 'ALL' | 'individu' | 'pair')
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Individu & Pair</option>
+                        <option value="individu">Individu Saja</option>
+                        <option value="pair">Pair Saja</option>
                       </select>
                     </div>
 
@@ -835,6 +885,8 @@ export default function OperatorPage() {
                           setPrestasiAgeFilter('ALL');
                           setPrestasiGenderFilter('ALL');
                           setPrestasiDrawFilter('ALL');
+                          setPrestasiStyleFilter('ALL');
+                          setPrestasiParticipationFilter('ALL');
                         }}
                         className="w-full h-9 text-xs font-bold bg-white"
                       >
@@ -1168,37 +1220,94 @@ export default function OperatorPage() {
                     )}
                   </div>
 
-                  {pemulaSummary.total > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                      <span className="text-[10px] font-bold uppercase text-gray-500 mr-1">
-                        Filter Status:
-                      </span>
-                      {(
-                        [
-                          { id: 'ALL', label: `Semua Partai (${pemulaSummary.total})` },
-                          { id: 'UNSCORED', label: `Belum Dinilai (${pemulaUnscoredCount})` },
-                          { id: 'SCORED', label: `Sudah Dinilai (${pemulaSummary.scored})` },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setPemulaStatusFilter(opt.id)}
-                          className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer border ${
-                            pemulaStatusFilter === opt.id
-                              ? opt.id === 'SCORED'
-                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
-                                : opt.id === 'UNSCORED'
-                                  ? 'bg-slate-900 text-white border-slate-950 shadow-xs'
-                                  : 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
-                              : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                  {/* Pemula Filters */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-emerald-50/50 p-3 rounded-2xl border border-emerald-200 text-xs mt-3">
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Kelompok Umur
+                      </label>
+                      <select
+                        value={pemulaAgeFilter}
+                        onChange={(e) => setPemulaAgeFilter(e.target.value)}
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Semua Umur ({availablePemulaAges.length})</option>
+                        {availablePemulaAges.map((age) => (
+                          <option key={age} value={age}>
+                            {age}
+                          </option>
+                        ))}
+                      </select>
                     </div>
-                  )}
+
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Gaya Poomsae
+                      </label>
+                      <select
+                        value={pemulaStyleFilter}
+                        onChange={(e) =>
+                          setPemulaStyleFilter(e.target.value as 'ALL' | 'Recognized' | 'Freestyle')
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Semua Gaya</option>
+                        <option value="Recognized">Recognized</option>
+                        <option value="Freestyle">Freestyle</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Partisipasi
+                      </label>
+                      <select
+                        value={pemulaParticipationFilter}
+                        onChange={(e) =>
+                          setPemulaParticipationFilter(e.target.value as 'ALL' | 'individu' | 'pair')
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Individu & Pair</option>
+                        <option value="individu">Individu Saja</option>
+                        <option value="pair">Pair Saja</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-600 text-[10px] uppercase mb-1">
+                        Status Nilai
+                      </label>
+                      <select
+                        value={pemulaStatusFilter}
+                        onChange={(e) =>
+                          setPemulaStatusFilter(e.target.value as 'ALL' | 'UNSCORED' | 'SCORED')
+                        }
+                        className="w-full h-9 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-bold text-gray-800"
+                      >
+                        <option value="ALL">Semua Status</option>
+                        <option value="UNSCORED">Belum Dinilai</option>
+                        <option value="SCORED">Sudah Dinilai</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-end">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setPemulaAgeFilter('ALL');
+                          setPemulaStyleFilter('ALL');
+                          setPemulaParticipationFilter('ALL');
+                          setPemulaStatusFilter('ALL');
+                        }}
+                        className="w-full h-9 text-xs font-bold bg-white"
+                      >
+                        <Filter className="w-3.5 h-3.5 mr-1.5" /> Reset
+                      </Button>
+                    </div>
+                  </div>
                 </CardHeader>
                 <CardContent>
                   {pemulaClasses.length === 0 ? (
