@@ -2152,7 +2152,13 @@ class DataService {
   }
 
   public getMatch(id: string): Match | undefined {
-    return this.matches.find((m) => m.id === id);
+    const m = this.matches.find((item) => item.id === id);
+    if (!m) return undefined;
+    const freshAthlete = m.athlete_id ? this.athletes.find((a) => a.id === m.athlete_id) : undefined;
+    if (freshAthlete) {
+      return { ...m, athlete: freshAthlete };
+    }
+    return m;
   }
 
   public getCurrentMatch(arenaCode: string): Match | undefined {
@@ -2160,8 +2166,13 @@ class DataService {
     const currentMatches = arenaMatches
       .filter((m) => m.is_current)
       .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
-    if (currentMatches.length > 0) return currentMatches[0];
-    return arenaMatches.find((m) => m.status === 'aktif');
+    const found = currentMatches.length > 0 ? currentMatches[0] : arenaMatches.find((m) => m.status === 'aktif');
+    if (!found) return undefined;
+    const freshAthlete = found.athlete_id ? this.athletes.find((a) => a.id === found.athlete_id) : undefined;
+    if (freshAthlete) {
+      return { ...found, athlete: freshAthlete };
+    }
+    return found;
   }
 
   /**
