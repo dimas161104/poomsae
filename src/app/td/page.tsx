@@ -1105,15 +1105,7 @@ function TechnicalDelegateDashboard() {
 
             {/* SINGLE ARENA VIEW */}
             {mediaViewMode === 'single' && (
-              <div className="bg-black border border-slate-800 rounded-3xl overflow-hidden shadow-2xl p-2 sm:p-4">
-                <div className="mb-2 flex items-center justify-between text-xs px-2 text-slate-400">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
-                    <span className="font-bold text-white">Live Mirror: Lapangan {selectedMediaArena}</span>
-                  </div>
-                  <span>Resolusi Adaptif LED 16:9</span>
-                </div>
-
+              <div className="space-y-4">
                 {(() => {
                   const arenaMatch =
                     matches.find((m) => m.arena_code === selectedMediaArena && m.is_current) ||
@@ -1121,17 +1113,70 @@ function TechnicalDelegateDashboard() {
                   const arenaAth = arenaMatch
                     ? athletesList.find((a) => a.id === arenaMatch.athlete_id) || arenaMatch.athlete
                     : undefined;
+                  const activeFormNum = arenaMatch?.active_form === 2 ? 2 : 1;
+                  const arenaVideoCfg = resolveJudgeVideoConfig(
+                    arenaMatch?.id,
+                    arenaAth,
+                    activeFormNum,
+                    arenaMatch?.forms_count === 1 ? 1 : 2,
+                    arenaMatch?.category_type === 'speed_kick' ? 'speed_kick' : 'poomsae'
+                  );
 
                   return (
-                    <div className="w-full rounded-2xl overflow-hidden border border-neutral-800 bg-black min-h-[460px] flex flex-col justify-center">
-                      <MiniMediaPreview
-                        selectedArena={selectedMediaArena}
-                        currentMatch={arenaMatch}
-                        activeAthlete={arenaAth}
-                        settings={settings}
-                        judgesList={judgesList}
-                      />
-                    </div>
+                    <>
+                      {/* Live Video Preview Box */}
+                      <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl p-3 sm:p-4">
+                        <div className="mb-2 flex items-center justify-between text-xs px-1 text-slate-300 font-bold">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2.5 h-2.5 rounded-full bg-purple-500 animate-pulse" />
+                            <span>
+                              Video Performa Sedang Dinilai · Partai #{arenaMatch?.match_number || '-'} ({arenaAth?.name || 'Atlet'})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-amber-400 uppercase font-black">
+                            {arenaMatch?.category_type === 'speed_kick' ? 'Speed Kicking' : `Gerakan ${activeFormNum}`}
+                          </span>
+                        </div>
+                        <div className="w-full aspect-video bg-black rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center">
+                          {arenaVideoCfg.videoUrl ? (
+                            <iframe
+                              key={arenaVideoCfg.iframeKey}
+                              className="w-full h-full border-0"
+                              src={getYouTubeEmbedUrl(arenaVideoCfg.videoUrl, arenaVideoCfg.startSeconds) || ''}
+                              title={`Video Live Arena ${selectedMediaArena}`}
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          ) : (
+                            <div className="text-center p-6 text-slate-500">
+                              <Video className="w-10 h-10 mx-auto mb-2 opacity-30 text-slate-400" />
+                              <p className="text-xs font-bold text-slate-400">Belum ada video aktif atau URL YouTube untuk atlet ini</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Scoreboard Mirror Box */}
+                      <div className="bg-black border border-slate-800 rounded-3xl overflow-hidden shadow-2xl p-2 sm:p-4">
+                        <div className="mb-2 flex items-center justify-between text-xs px-2 text-slate-400">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+                            <span className="font-bold text-white">Live Mirror Scoreboard: Lapangan {selectedMediaArena}</span>
+                          </div>
+                          <span>Resolusi Adaptif LED 16:9</span>
+                        </div>
+
+                        <div className="w-full rounded-2xl overflow-hidden border border-neutral-800 bg-black min-h-[460px] flex flex-col justify-center">
+                          <MiniMediaPreview
+                            selectedArena={selectedMediaArena}
+                            currentMatch={arenaMatch}
+                            activeAthlete={arenaAth}
+                            settings={settings}
+                            judgesList={judgesList}
+                          />
+                        </div>
+                      </div>
+                    </>
                   );
                 })()}
               </div>
