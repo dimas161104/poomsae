@@ -190,6 +190,7 @@ service cloud.firestore {
         && isValidOptionalString(data, 'initials', 16)
         && isValidOptionalString(data, 'category_id', 64)
         && isValidOptionalString(data, 'category_name', 160)
+        && isValidOptionalString(data, 'idbagan', 100)
         && data.category_type is string && data.category_type in ['prestasi', 'festival', 'speed_kick']
         && (
           (data.category_type == 'speed_kick' && (!('level' in data) || data.level == null || (data.level is string && data.level in ['pemula', 'prestasi']))) ||
@@ -515,7 +516,7 @@ service cloud.firestore {
         ])
         && incoming().keys().hasOnly([
           'id', 'name', 'athlete2_name', 'initials', 'category_id', 'category_name',
-          'category_type', 'level', 'participation_type', 'contingent', 'province',
+          'idbagan', 'category_type', 'level', 'participation_type', 'contingent', 'province',
           'age_group', 'gender', 'dan_level', 'youtube_url', 'youtube_url_2',
           'form2_start_seconds', 'poomsae_1', 'poomsae_2', 'verification_status',
           'verification_notes', 'created_at', 'updated_at', 'createdAt', 'updatedAt'
@@ -531,7 +532,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'athlete2_name', 'initials', 'category_id', 'category_name',
-          'category_type', 'level', 'participation_type', 'contingent', 'province',
+          'idbagan', 'category_type', 'level', 'participation_type', 'contingent', 'province',
           'age_group', 'gender', 'dan_level', 'youtube_url', 'youtube_url_2',
           'form2_start_seconds', 'poomsae_1', 'poomsae_2', 'verification_status',
           'verification_notes', 'updated_at', 'updatedAt'

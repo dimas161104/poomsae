@@ -6,7 +6,7 @@ function roundTo2(value: number): number {
 }
 
 function roundTo3(value: number): number {
-  return Math.round((value + Number.EPSILON) * 1000) / 1000;
+  return roundTo2(value);
 }
 
 /**
@@ -413,7 +413,7 @@ export function computeMediaMovementSummary(
       form2SubmittedCount,
       activeSubmittedCount,
       isMainScoreReady: true,
-      mainScoreDisplay: finalScore.toFixed(3),
+      mainScoreDisplay: finalScore.toFixed(2),
       mainScoreCaption: 'NILAI AKHIR (RATA-RATA GERAKAN 1 & GERAKAN 2)',
     };
   }
@@ -429,7 +429,7 @@ export function computeMediaMovementSummary(
     form2SubmittedCount,
     activeSubmittedCount,
     isMainScoreReady: true,
-    mainScoreDisplay: activeResult.averageScore.toFixed(3),
+    mainScoreDisplay: activeResult.averageScore.toFixed(2),
     mainScoreCaption: isTwoForms
       ? `SKOR GERAKAN ${activeForm} (RATA-RATA ${totalJudges} JURI)${gamjeomNote}`
       : `NILAI AKHIR (RATA-RATA ${totalJudges} JURI)${gamjeomNote}`,
@@ -977,7 +977,7 @@ export function processCutoffAndGenerateFinals(
       active_form: 1,
       status: 'menunggu',
       is_current: false,
-      operator_notes: `Lolos Final (Seed Rank #${item.rank} Penyisihan dgn skor ${item.score.toFixed(3)})`,
+      operator_notes: `Lolos Final (Seed Rank #${item.rank} Penyisihan dgn skor ${item.score.toFixed(2)})`,
       final_score: null,
       scores: { form1_scores: {}, form2_scores: {} },
       started_at: null,
@@ -1480,8 +1480,17 @@ export function groupPemulaByClass(
       ath.participation_type === 'pair' ? 'pair' : 'individu';
     const poomsaeType = getPoomsaeTypeLabel(participationType, ath.category_name);
 
-    const key = `pemula|${gender}|${ageGroup.toLowerCase()}`;
-    const drawId = buildPemulaDrawId(gender, ageGroup);
+    const idBaganVal = (ath.idbagan || '').trim();
+    const key = idBaganVal
+      ? `pemula|idbagan|${idBaganVal.toLowerCase()}`
+      : `pemula|${gender}|${ageGroup.toLowerCase()}`;
+    const drawId = idBaganVal
+      ? `pemula-idbagan-${idBaganVal.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`.slice(0, 120)
+      : buildPemulaDrawId(gender, ageGroup);
+    const className = idBaganVal
+      ? `${idBaganVal} (${gender} • ${ageGroup})`
+      : `${gender} • ${ageGroup}`;
+
     const existing = map.get(key);
     if (existing) {
       existing.athletes.push(ath);
@@ -1489,7 +1498,7 @@ export function groupPemulaByClass(
       map.set(key, {
         key,
         drawId,
-        className: `${gender} • ${ageGroup}`,
+        className,
         ageGroup,
         gender,
         poomsaeStyle,
@@ -1748,7 +1757,11 @@ export function buildExcelPemulaDrawings(
       const gender: 'Putra' | 'Putri' | 'Campuran' =
         ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
       const ageGroup = (ath.age_group || 'Pra-Cadet').trim();
-      affectedClassKeys.add(`pemula|${gender}|${ageGroup.toLowerCase()}`);
+      const idBaganVal = (ath.idbagan || '').trim();
+      const clsKey = idBaganVal
+        ? `pemula|idbagan|${idBaganVal.toLowerCase()}`
+        : `pemula|${gender}|${ageGroup.toLowerCase()}`;
+      affectedClassKeys.add(clsKey);
     }
   }
   if (affectedClassKeys.size === 0) return [];
@@ -1814,6 +1827,116 @@ export function buildExcelPemulaDrawings(
       id: cls.drawId,
       class_key: cls.key,
       class_name: `Pemula • ${cls.className}`,
+      gender: cls.gender,
+      age_group: cls.ageGroup,
+      ordered_athlete_ids: sortedAthletes.map((a) => a.id),
+      pool_assignments: Object.keys(poolAssignments).length > 0 ? poolAssignments : null,
+      is_manual_plot: true,
+      drawn_at: nowIso,
+      drawn_by: drawnBy,
+      draw_count: Math.max(1, (cls.drawCount || 0) + 1),
+    });
+  }
+
+  return drawingsToSave;
+}
+
+export function buildExcelSpeedKickDrawings(
+  importedAthletes: Athlete[],
+  hintsByAthleteId: Record<string, ExcelPemulaPlotHint>,
+  existingAthletes: Athlete[] = [],
+  existingDrawings: Record<string, BracketDrawing> = {},
+  drawnBy: string = 'Import Excel (Ploting Manual)',
+  nowIso: string = new Date().toISOString()
+): BracketDrawing[] {
+  const speedKickImported = importedAthletes.filter(
+    (a) =>
+      a.category_type === 'speed_kick' ||
+      (a.category_name || '').toLowerCase().includes('speed kick')
+  );
+  if (speedKickImported.length === 0) return [];
+
+  const combinedById = new Map<string, Athlete>();
+  for (const ath of existingAthletes) combinedById.set(ath.id, ath);
+  for (const ath of speedKickImported) combinedById.set(ath.id, ath);
+
+  const affectedClassKeys = new Set<string>();
+  for (const ath of speedKickImported) {
+    const hint = hintsByAthleteId[ath.id];
+    if (hint && (hint.poolHint || typeof hint.orderHint === 'number')) {
+      const gender: 'Putra' | 'Putri' | 'Campuran' =
+        ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
+      const ageGroup = normalizeBracketAgeGroup(ath.age_group, 'Pra-Cadet');
+      const idBaganVal = (ath.idbagan || '').trim();
+      const clsKey = idBaganVal
+        ? `speedkick|idbagan|${idBaganVal.toLowerCase()}`
+        : `speedkick|${gender}|${ageGroup.toLowerCase()}`;
+      affectedClassKeys.add(clsKey);
+    }
+  }
+  if (affectedClassKeys.size === 0) return [];
+
+  const allClasses = groupSpeedKickAthletes(Array.from(combinedById.values()), existingDrawings, 3);
+  const drawingsToSave: BracketDrawing[] = [];
+
+  for (const cls of allClasses) {
+    if (!affectedClassKeys.has(cls.key)) continue;
+    const prevDraw = existingDrawings[cls.drawId];
+    const prevPoolMap = prevDraw?.pool_assignments || {};
+    const prevOrderMap = new Map<string, number>();
+    (prevDraw?.ordered_athlete_ids || []).forEach((id, idx) => prevOrderMap.set(id, idx));
+
+    const hasAnyPoolHint = cls.athletes.some((a) => Boolean(hintsByAthleteId[a.id]?.poolHint));
+    const poolAssignments: Record<string, string> = {};
+
+    const sortedAthletes = [...cls.athletes].sort((a, b) => {
+      const hintA = hintsByAthleteId[a.id];
+      const hintB = hintsByAthleteId[b.id];
+      const poolA = hintA?.poolHint
+        ? normalizePemulaPoolCode(hintA.poolHint)
+        : prevPoolMap[a.id]
+          ? normalizePemulaPoolCode(prevPoolMap[a.id])
+          : 'ZZZ';
+      const poolB = hintB?.poolHint
+        ? normalizePemulaPoolCode(hintB.poolHint)
+        : prevPoolMap[b.id]
+          ? normalizePemulaPoolCode(prevPoolMap[b.id])
+          : 'ZZZ';
+      const poolCmp = poolA.localeCompare(poolB, 'id', { numeric: true, sensitivity: 'base' });
+      if (poolCmp !== 0) return poolCmp;
+
+      const ordA =
+        typeof hintA?.orderHint === 'number'
+          ? hintA.orderHint
+          : prevOrderMap.has(a.id)
+            ? 10000 + (prevOrderMap.get(a.id) || 0)
+            : 20000;
+      const ordB =
+        typeof hintB?.orderHint === 'number'
+          ? hintB.orderHint
+          : prevOrderMap.has(b.id)
+            ? 10000 + (prevOrderMap.get(b.id) || 0)
+            : 20000;
+      if (ordA !== ordB) return ordA - ordB;
+
+      return a.name.localeCompare(b.name, 'id', { sensitivity: 'base' });
+    });
+
+    if (hasAnyPoolHint) {
+      for (const ath of sortedAthletes) {
+        const hint = hintsByAthleteId[ath.id];
+        if (hint?.poolHint) {
+          poolAssignments[ath.id] = normalizePemulaPoolCode(hint.poolHint);
+        } else if (prevPoolMap[ath.id]) {
+          poolAssignments[ath.id] = normalizePemulaPoolCode(prevPoolMap[ath.id]);
+        }
+      }
+    }
+
+    drawingsToSave.push({
+      id: cls.drawId,
+      class_key: cls.key,
+      class_name: `Speed Kicking • ${cls.className}`,
       gender: cls.gender,
       age_group: cls.ageGroup,
       ordered_athlete_ids: sortedAthletes.map((a) => a.id),
@@ -1894,8 +2017,17 @@ export function groupSpeedKickAthletes(
     const gender: 'Putra' | 'Putri' | 'Campuran' =
       ath.gender === 'Putri' ? 'Putri' : ath.gender === 'Campuran' ? 'Campuran' : 'Putra';
 
-    const key = `speedkick|${gender}|${ageGroup.toLowerCase()}`;
-    const drawId = buildSpeedKickDrawId(gender, ageGroup);
+    const idBaganVal = (ath.idbagan || '').trim();
+    const key = idBaganVal
+      ? `speedkick|idbagan|${idBaganVal.toLowerCase()}`
+      : `speedkick|${gender}|${ageGroup.toLowerCase()}`;
+    const drawId = idBaganVal
+      ? `speedkick-idbagan-${idBaganVal.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`.slice(0, 120)
+      : buildSpeedKickDrawId(gender, ageGroup);
+    const className = idBaganVal
+      ? `${idBaganVal} (${gender} • ${ageGroup} - Speed Kicking)`
+      : `${gender} • ${ageGroup} (Speed Kicking)`;
+
     const existing = map.get(key);
     if (existing) {
       existing.athletes.push(ath);
@@ -1903,7 +2035,7 @@ export function groupSpeedKickAthletes(
       map.set(key, {
         key,
         drawId,
-        className: `${gender} • ${ageGroup}`,
+        className,
         ageGroup,
         gender,
         athletes: [ath],
@@ -1959,19 +2091,84 @@ export function groupSpeedKickAthletes(
     }
 
     const pools: SpeedKickPoolGroup[] = [];
-    for (let i = 0; i < orderedAthletes.length; i += poolSize) {
-      const chunk = orderedAthletes.slice(i, i + poolSize);
-      if (chunk.length === 1 && pools.length > 0) {
-        pools[pools.length - 1].athletes.push(...chunk);
-      } else {
+    const rawPoolAssignments =
+      savedDraw?.pool_assignments && typeof savedDraw.pool_assignments === 'object'
+        ? savedDraw.pool_assignments
+        : null;
+    const assignedAthletes = rawPoolAssignments
+      ? orderedAthletes.filter((a) => {
+          const code = rawPoolAssignments[a.id];
+          return typeof code === 'string' && code.trim().length > 0;
+        })
+      : [];
+
+    if (rawPoolAssignments && assignedAthletes.length > 0) {
+      const groupedByPoolCode = new Map<string, Athlete[]>();
+      const unassignedAthletes: Athlete[] = [];
+      for (const ath of orderedAthletes) {
+        const rawCode = rawPoolAssignments[ath.id];
+        if (typeof rawCode === 'string' && rawCode.trim().length > 0) {
+          const code = normalizePemulaPoolCode(rawCode);
+          const list = groupedByPoolCode.get(code) || [];
+          list.push(ath);
+          groupedByPoolCode.set(code, list);
+        } else {
+          unassignedAthletes.push(ath);
+        }
+      }
+
+      const sortedPoolCodes = Array.from(groupedByPoolCode.keys()).sort((a, b) =>
+        a.localeCompare(b, 'id', { numeric: true, sensitivity: 'base' })
+      );
+
+      for (const poolCode of sortedPoolCodes) {
         const idx = pools.length;
-        const poolCode = `Pool ${getPoolLetter(idx)}`;
+        const poolAthletes = groupedByPoolCode.get(poolCode) || [];
+        if (poolAthletes.length === 0) continue;
         pools.push({
           poolIndex: idx,
           poolCode,
-          groupName: `${poolCode} • ${cls.gender} ${cls.ageGroup} (Speed Kicking)`.slice(0, 120),
-          athletes: chunk,
+          groupName: `${poolCode} • ${cls.className}`.slice(0, 120),
+          athletes: poolAthletes,
         });
+      }
+
+      if (unassignedAthletes.length > 0) {
+        hasUndrawnAthletes = true;
+        for (let i = 0; i < unassignedAthletes.length; i += poolSize) {
+          const chunk = unassignedAthletes.slice(i, i + poolSize);
+          if (chunk.length === 1 && pools.length > 0) {
+            pools[pools.length - 1].athletes.push(...chunk);
+          } else {
+            const idx = pools.length;
+            let poolCode = `Pool ${getPoolLetter(idx)}`;
+            while (groupedByPoolCode.has(poolCode)) {
+              poolCode = `Pool ${getPoolLetter(pools.length + 1)}`;
+            }
+            pools.push({
+              poolIndex: idx,
+              poolCode,
+              groupName: `${poolCode} • ${cls.className}`.slice(0, 120),
+              athletes: chunk,
+            });
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < orderedAthletes.length; i += poolSize) {
+        const chunk = orderedAthletes.slice(i, i + poolSize);
+        if (chunk.length === 1 && pools.length > 0) {
+          pools[pools.length - 1].athletes.push(...chunk);
+        } else {
+          const idx = pools.length;
+          const poolCode = `Pool ${getPoolLetter(idx)}`;
+          pools.push({
+            poolIndex: idx,
+            poolCode,
+            groupName: `${poolCode} • ${cls.className}`.slice(0, 120),
+            athletes: chunk,
+          });
+        }
       }
     }
 

@@ -1522,8 +1522,8 @@ export default function JudgeStationPage() {
       {/* ============================================================ */}
       {/* 3. MAXIMIZED FULL-HEIGHT VIDEO STAGE */}
       {/* ============================================================ */}
-      <section className="flex-1 min-h-[58vh] sm:min-h-[62vh] lg:min-h-0 px-2 lg:px-3 pt-1.5 pb-1.5 flex flex-col">
-        <div className="relative flex-1 w-full min-h-[58vh] sm:min-h-[62vh] lg:min-h-0 bg-black rounded-xl overflow-hidden border border-slate-800">
+      <section className="flex-[1.4] min-h-[68vh] sm:min-h-[74vh] lg:min-h-0 px-2 lg:px-3 pt-1 pb-1 flex flex-col">
+        <div className="relative flex-1 w-full min-h-[68vh] sm:min-h-[74vh] lg:min-h-0 bg-black rounded-xl overflow-hidden border border-slate-800">
           {activeMatch && formsCount === 2 && mode === 'poomsae' && (
             <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-md bg-black/75 border border-white/20 text-white text-[11px] font-black tracking-wide uppercase backdrop-blur-xs">
               {formUnitLabel} {activeFormTab} ·{' '}

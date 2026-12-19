@@ -16,7 +16,9 @@ import { Athlete, BranchFilter, CategoryType, AthleteLevel, ParticipationType } 
 import { dbService } from '@/lib/db-service';
 import {
   buildExcelPemulaDrawings,
+  buildExcelSpeedKickDrawings,
   normalizePemulaPoolCode,
+  resolveAthletePoomsaeNames,
   type ExcelPemulaPlotHint,
 } from '@/lib/bracket-logic';
 import {
@@ -104,7 +106,8 @@ export function getAthleteDedupeKey(athlete: Athlete): string {
 export function prepareAthletesForImport(
   parsedAthletes: Athlete[],
   existingAthletes: Athlete[],
-  branchFilter: BranchFilter
+  branchFilter: BranchFilter,
+  forceImportExisting: boolean = false
 ): PreparedImportResult {
   const existingKeys = new Set(existingAthletes.map((a) => getAthleteDedupeKey(a)));
   const seenInUpload = new Set<string>();
@@ -131,7 +134,7 @@ export function prepareAthletesForImport(
     else poomsaeCount += 1;
 
     const key = getAthleteDedupeKey(athlete);
-    if (existingKeys.has(key)) {
+    if (!forceImportExisting && existingKeys.has(key)) {
       skippedExistingCount += 1;
       items.push({ athlete, status: 'existing' });
       return;
@@ -175,13 +178,31 @@ function pickColumn(row: Record<string, string>, aliases: string[]): string {
 function detectBranch(
   cabangVal: string,
   sheetName: string,
-  fallback: DefaultBranch
+  fallback: DefaultBranch,
+  rowText: string = ''
 ): 'poomsae' | 'speed_kick' {
-  const combined = `${cabangVal} ${sheetName}`.toLowerCase();
-  if (combined.includes('speed') || combined.includes('kick')) {
+  const combined = `${cabangVal} ${sheetName} ${rowText}`.toLowerCase();
+  if (
+    combined.includes('speed') ||
+    combined.includes('kick') ||
+    combined.includes('speedkicking') ||
+    combined.includes('speedkick') ||
+    combined.includes('speedkicing') ||
+    combined.includes('speedkik') ||
+    combined.includes('tendangan') ||
+    combined.includes('kecepatan') ||
+    /\bsk\b/.test(combined)
+  ) {
     return 'speed_kick';
   }
-  if (combined.includes('poomsae') || combined.includes('pumsae') || combined.includes('festival')) {
+  if (
+    combined.includes('poomsae') ||
+    combined.includes('pumsae') ||
+    combined.includes('festival') ||
+    combined.includes('jurus') ||
+    combined.includes('taegeuk') ||
+    combined.includes('tageuk')
+  ) {
     return 'poomsae';
   }
   return fallback === 'speed_kick' ? 'speed_kick' : 'poomsae';
@@ -216,11 +237,238 @@ function parseForm2StartSecondsInput(raw: string): number | null {
   return null;
 }
 
+export type DefaultLevel = 'auto' | 'prestasi' | 'pemula';
+export type DefaultAgeGroup = 'auto' | 'Pra-Cadet' | 'Cadet' | 'Junior' | 'Senior' | 'U30' | 'U40' | 'Usia Dini';
+export type DefaultGender = 'auto' | 'Putra' | 'Putri' | 'Campuran';
+
+function inferGender(
+  explicitVal: string,
+  fallbackGender: DefaultGender,
+  isSpeedKick: boolean,
+  isPair: boolean,
+  ...contexts: string[]
+): 'Putra' | 'Putri' | 'Campuran' {
+  if (fallbackGender !== 'auto' && (!explicitVal || explicitVal.trim() === '')) {
+    return fallbackGender;
+  }
+  const v = (explicitVal || '').toLowerCase().trim();
+  if (
+    v === 'putri' ||
+    v === 'p' ||
+    v === 'perempuan' ||
+    v === 'wanita' ||
+    v === 'female' ||
+    v === 'f' ||
+    v === 'girl' ||
+    v.includes('putri')
+  ) {
+    return 'Putri';
+  }
+  if (
+    !isSpeedKick &&
+    (v === 'campuran' ||
+      v === 'mix' ||
+      v === 'mixed' ||
+      v === 'c' ||
+      v.includes('campuran') ||
+      v.includes('mix') ||
+      (isPair && v === 'c'))
+  ) {
+    return 'Campuran';
+  }
+  if (
+    v === 'putra' ||
+    v === 'l' ||
+    v === 'laki-laki' ||
+    v === 'laki laki' ||
+    v === 'pria' ||
+    v === 'male' ||
+    v === 'm' ||
+    v === 'boy' ||
+    v.includes('putra')
+  ) {
+    return 'Putra';
+  }
+
+  const combined = contexts.join(' ').toLowerCase();
+  if (combined.includes('putri') || combined.includes('perempuan') || combined.includes('wanita') || combined.includes('female')) {
+    return 'Putri';
+  }
+  if (!isSpeedKick && (combined.includes('campuran') || combined.includes('mixed') || combined.includes('mix'))) {
+    return 'Campuran';
+  }
+  if (combined.includes('putra') || combined.includes('laki') || combined.includes('pria') || combined.includes('male')) {
+    return 'Putra';
+  }
+
+  if (fallbackGender !== 'auto') return fallbackGender;
+  return 'Putra';
+}
+
+function inferAgeGroup(explicitVal: string, fallbackAgeGroup: DefaultAgeGroup, ...contexts: string[]): string {
+  const raw = (explicitVal || '').trim();
+  const combined = `${raw} ${contexts.join(' ')}`.toLowerCase();
+
+  if (combined.includes('pra cadet') || combined.includes('pracadet') || combined.includes('pra-cadet') || combined.includes('u12') || combined.includes('u-12') || combined.includes('under 12') || combined.includes('anak')) {
+    return 'Pra-Cadet';
+  }
+  if (combined.includes('cadet') || combined.includes('kadet') || combined.includes('u14') || combined.includes('u-14') || combined.includes('under 14')) {
+    return 'Cadet';
+  }
+  if (combined.includes('junior') || combined.includes('u17') || combined.includes('u-17') || combined.includes('under 17') || combined.includes('u21') || combined.includes('u-21') || combined.includes('remaja')) {
+    return 'Junior';
+  }
+  if (combined.includes('u30') || combined.includes('u-30') || combined.includes('under 30')) {
+    return 'U30';
+  }
+  if (combined.includes('u40') || combined.includes('u-40') || combined.includes('under 40')) {
+    return 'U40';
+  }
+  if (combined.includes('u50') || combined.includes('u-50') || combined.includes('under 50')) {
+    return 'U50';
+  }
+  if (combined.includes('u60') || combined.includes('u-60') || combined.includes('under 60')) {
+    return 'U60';
+  }
+  if (combined.includes('u65') || combined.includes('u-65') || combined.includes('under 65')) {
+    return 'U65';
+  }
+  if (combined.includes('senior') || combined.includes('dewasa')) {
+    return 'Senior';
+  }
+  if (combined.includes('pra usia dini') || combined.includes('pra-usia-dini') || combined.includes('toddler')) {
+    return 'Pra Usia Dini';
+  }
+  if (combined.includes('usia dini') || combined.includes('infant')) {
+    return 'Usia Dini';
+  }
+  if (fallbackAgeGroup !== 'auto') {
+    return fallbackAgeGroup;
+  }
+  if (raw && raw.toLowerCase() !== 'senior') {
+    return raw;
+  }
+  return 'Senior';
+}
+
+function inferLevel(
+  explicitVal: string,
+  fallbackLevel: DefaultLevel,
+  ...contexts: string[]
+): AthleteLevel {
+  const combined = `${explicitVal} ${contexts.join(' ')}`.toLowerCase();
+  if (
+    combined.includes('pemula') ||
+    combined.includes('festival') ||
+    combined.includes('beginner') ||
+    combined.includes('novice') ||
+    combined.includes('dasar') ||
+    combined.includes('geup')
+  ) {
+    return 'pemula';
+  }
+  if (
+    combined.includes('prestasi') ||
+    combined.includes('elite') ||
+    combined.includes('advanced') ||
+    combined.includes('dan') ||
+    combined.includes('open')
+  ) {
+    return 'prestasi';
+  }
+  if (fallbackLevel === 'pemula') return 'pemula';
+  if (fallbackLevel === 'prestasi') return 'prestasi';
+  return 'prestasi';
+}
+
+function parseTaegeukColumns(
+  row: Record<string, string>,
+  resolvedLevel: AthleteLevel | null,
+  isFreestyle: boolean
+): { poomsae_1: string; poomsae_2?: string } {
+  const t1 = pickColumn(row, [
+    'tageuk',
+    'tageuk_1',
+    'tageuk1',
+    'taegeuk',
+    'taegeuk_1',
+    'taegeuk1',
+    'poomsae',
+    'poomsae_1',
+    'poomsae1',
+    'nama_tageuk',
+    'nama_taegeuk',
+    'gerakan_1',
+    'gerakan1',
+    'nama_gerakan',
+    'nama_gerakan_1',
+    'jurus_1',
+    'jurus',
+    'pumsae_1',
+    'pumsae1',
+    'bentuk_1',
+    'bentuk',
+    'form_1',
+    'form1',
+  ]);
+
+  const t2 = pickColumn(row, [
+    'tageuk_2',
+    'tageuk2',
+    'tageuk_2',
+    'tageuk2',
+    'taegeuk_2',
+    'taegeuk2',
+    'poomsae_2',
+    'poomsae2',
+    'nama_tageuk_2',
+    'nama_taegeuk_2',
+    'gerakan_2',
+    'gerakan2',
+    'nama_gerakan_2',
+    'jurus_2',
+    'pumsae_2',
+    'pumsae2',
+    'bentuk_2',
+    'form_2',
+    'form2',
+  ]);
+
+  if (t1) {
+    const separators = /,|\/|&|\s+-\s+/;
+    if (separators.test(t1) && !t2) {
+      const parts = t1.split(separators).map((p) => p.trim()).filter(Boolean);
+      if (parts.length >= 2) {
+        return {
+          poomsae_1: parts[0].slice(0, 120),
+          poomsae_2: parts[1].slice(0, 120),
+        };
+      }
+    }
+  }
+
+  const resolved = resolveAthletePoomsaeNames({
+    level: resolvedLevel,
+    category_name: isFreestyle ? 'Freestyle' : 'Recognized',
+    poomsae_1: t1,
+    poomsae_2: t2,
+  });
+
+  return {
+    poomsae_1: resolved.poomsae_1,
+    poomsae_2: resolved.poomsae_2,
+  };
+}
+
 export function parseWorkbookToAthletes(
   workbook: XLSX.WorkBook,
   selectedSheet: string,
   fallbackBranch: DefaultBranch,
-  outPlotHints?: Record<string, ExcelPemulaPlotHint>
+  outPlotHints?: Record<string, ExcelPemulaPlotHint>,
+  ignoreSampleRows: boolean = true,
+  fallbackLevel: DefaultLevel = 'auto',
+  fallbackAgeGroup: DefaultAgeGroup = 'auto',
+  fallbackGender: DefaultGender = 'auto'
 ): Athlete[] {
   const sheetsToRead =
     selectedSheet === 'ALL' ? workbook.SheetNames : workbook.SheetNames.filter((n) => n === selectedSheet);
@@ -255,7 +503,25 @@ export function parseWorkbookToAthletes(
         'peserta',
         'name',
       ]);
-      if (!name) return;
+      const normalizedName = name.toLowerCase();
+      const isHeaderOrSample =
+        !name ||
+        normalizedName === 'nama' ||
+        normalizedName === 'name' ||
+        normalizedName === 'nama peserta' ||
+        normalizedName === 'nama lengkap' ||
+        normalizedName === 'nama atlet' ||
+        normalizedName === 'atlet' ||
+        normalizedName === 'peserta' ||
+        (ignoreSampleRows && [
+          'bayu segara',
+          'rafi pratama',
+          'dewi sartika',
+          'reza pahlevi',
+          'nadia kusuma',
+        ].includes(normalizedName));
+
+      if (isHeaderOrSample) return;
 
       const partner = pickColumn(row, [
         'nama_partner',
@@ -272,53 +538,30 @@ export function parseWorkbookToAthletes(
         'cabang_lomba',
         'cabor',
         'event',
-        'kategori_lomba',
-        'kategori',
         'jenis_lomba',
         'category_type',
       ]);
 
-      const branch = detectBranch(cabangRaw, sheetName, fallbackBranch);
+      const explicitAgeGroup = pickColumn(row, [
+        'kelompok_usia',
+        'kelompok_umur',
+        'usia',
+        'umur',
+        'kelas_usia',
+        'kelas_umur',
+        'age_group',
+        'divisi_usia',
+        'kelompok',
+        'kategori',
+        'golongan',
+        'division',
+        'age',
+      ]);
+      const rowTextSummary = Object.values(row).join(' ');
+      const branch = detectBranch(cabangRaw, sheetName, fallbackBranch, rowTextSummary);
       const isSpeedKick = branch === 'speed_kick';
+      const ageGroup = inferAgeGroup(explicitAgeGroup, fallbackAgeGroup, cabangRaw, sheetName, rowTextSummary);
 
-      const ageGroup =
-        pickColumn(row, [
-          'kelompok_usia',
-          'kelompok_umur',
-          'usia',
-          'umur',
-          'kelas_usia',
-          'kelas_umur',
-          'age_group',
-          'divisi_usia',
-        ]) || 'Senior';
-
-      const levelRaw = pickColumn(row, ['tingkatan', 'level', 'divisi', 'kelas', 'grade']);
-      const resolvedLevel: AthleteLevel | null = isSpeedKick
-        ? null
-        : levelRaw.toLowerCase().includes('pemula') || levelRaw.toLowerCase().includes('festival')
-          ? 'pemula'
-          : 'prestasi';
-
-      const partRaw = pickColumn(row, ['partisipasi', 'format', 'tipe', 'participation_type']);
-      const resolvedParticipation: ParticipationType = isSpeedKick
-        ? 'individu'
-        : partRaw.toLowerCase().includes('pair') ||
-            partRaw.toLowerCase().includes('pasangan') ||
-            Boolean(partner)
-          ? 'pair'
-          : 'individu';
-
-      const genderRaw = pickColumn(row, ['gender', 'jenis_kelamin', 'jk', 'sex', 'putra_putri']);
-      const resolvedGender = parseGender(genderRaw, isSpeedKick, resolvedParticipation === 'pair');
-
-      const contingent =
-        pickColumn(row, ['kontingen', 'dojang', 'klub', 'club', 'pengcab', 'pengprov', 'tim', 'team']) ||
-        '-';
-      const province = pickColumn(row, ['provinsi', 'propinsi', 'daerah', 'province']) || '-';
-      const danLevel =
-        pickColumn(row, ['sabuk', 'tingkatan_sabuk', 'geup', 'dan', 'dan_level', 'belt']) ||
-        (isSpeedKick ? 'Geup 4' : resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I');
       const youtubeUrl = pickColumn(row, [
         'youtube_url',
         'youtube_url_1',
@@ -362,6 +605,62 @@ export function parseWorkbookToAthletes(
           ? 'Freestyle'
           : 'Recognized';
 
+      const levelRaw = pickColumn(row, [
+        'tingkatan',
+        'level',
+        'divisi',
+        'kelas',
+        'grade',
+        'tingkat',
+        'klasifikasi',
+        'status',
+        'kategori_tingkatan',
+      ]);
+      let resolvedLevel: AthleteLevel | null = isSpeedKick
+        ? null
+        : inferLevel(levelRaw, fallbackLevel, cabangRaw, sheetName, rowTextSummary, ageGroup);
+
+      // Business rule: For non-freestyle Poomsae, if video 2 link is empty, level defaults to pemula
+      if (!isSpeedKick && poomsaeStyle !== 'Freestyle' && (!youtubeUrl2 || youtubeUrl2.trim() === '')) {
+        resolvedLevel = 'pemula';
+      }
+
+      const partRaw = pickColumn(row, ['partisipasi', 'format', 'tipe', 'participation_type']);
+      const resolvedParticipation: ParticipationType = isSpeedKick
+        ? 'individu'
+        : partRaw.toLowerCase().includes('pair') ||
+            partRaw.toLowerCase().includes('pasangan') ||
+            Boolean(partner)
+          ? 'pair'
+          : 'individu';
+
+      const genderRaw = pickColumn(row, [
+        'gender',
+        'jenis_kelamin',
+        'jk',
+        'sex',
+        'putra_putri',
+        'kelamin',
+        'kategori_gender',
+      ]);
+      const resolvedGender = inferGender(
+        genderRaw,
+        fallbackGender,
+        isSpeedKick,
+        resolvedParticipation === 'pair',
+        cabangRaw,
+        sheetName,
+        rowTextSummary
+      );
+
+      const contingent =
+        pickColumn(row, ['kontingen', 'dojang', 'klub', 'club', 'pengcab', 'pengprov', 'tim', 'team']) ||
+        '-';
+      const province = pickColumn(row, ['provinsi', 'propinsi', 'daerah', 'province']) || '-';
+      const danLevel =
+        pickColumn(row, ['sabuk', 'tingkatan_sabuk', 'geup', 'dan', 'dan_level', 'belt']) ||
+        (isSpeedKick ? 'Geup 4' : resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I');
+
       const resolvedCategoryType: CategoryType = isSpeedKick
         ? 'speed_kick'
         : resolvedLevel === 'pemula'
@@ -373,31 +672,11 @@ export function parseWorkbookToAthletes(
         ? formatSpeedKickCategoryName(ageGroup, resolvedGender)
         : `Poomsae ${poomsaeStyle} ${ageGroup} ${resolvedGender} ${levelLabel} ${resolvedParticipation === 'pair' ? 'Pair' : 'Individu'}`;
 
-      const poomsae1Raw = pickColumn(row, [
-        'nama_taegeuk',
-        'taegeuk',
-        'taegeuk_1',
-        'taegeuk1',
-        'poomsae_1',
-        'poomsae1',
-        'gerakan_1',
-        'gerakan1',
-        'nama_gerakan',
-        'nama_gerakan_1',
-        'jurus_1',
-        'jurus',
-      ]);
-      const poomsae2Raw = pickColumn(row, [
-        'nama_taegeuk_2',
-        'taegeuk_2',
-        'taegeuk2',
-        'poomsae_2',
-        'poomsae2',
-        'gerakan_2',
-        'gerakan2',
-        'nama_gerakan_2',
-        'jurus_2',
-      ]);
+      const resolvedPoomsaeNames = parseTaegeukColumns(
+        row,
+        resolvedLevel,
+        poomsaeStyle === 'Freestyle'
+      );
 
       const form2StartRaw = pickColumn(row, [
         'mulai_gerakan_2',
@@ -408,7 +687,7 @@ export function parseWorkbookToAthletes(
         'form2_start_seconds',
       ]);
       const form2StartSeconds =
-        !isSpeedKick && resolvedLevel === 'prestasi'
+        !isSpeedKick && youtubeUrl2
           ? parseForm2StartSecondsInput(form2StartRaw)
           : null;
 
@@ -441,6 +720,15 @@ export function parseWorkbookToAthletes(
         };
       }
 
+      const idbagan = pickColumn(row, [
+        'idbagan',
+        'id_bagan',
+        'kategori',
+        'category',
+        'kode_kategori',
+        'id_kategori',
+      ]);
+
       athletes.push({
         id: athleteId,
         name: name.slice(0, 120),
@@ -454,6 +742,7 @@ export function parseWorkbookToAthletes(
           .toUpperCase(),
         category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
         category_name: resolvedCategoryName.slice(0, 160),
+        idbagan: idbagan ? idbagan.slice(0, 100) : null,
         category_type: resolvedCategoryType,
         level: resolvedLevel,
         participation_type: resolvedParticipation,
@@ -464,14 +753,14 @@ export function parseWorkbookToAthletes(
         dan_level: danLevel.slice(0, 64),
         youtube_url: youtubeUrl ? youtubeUrl.slice(0, 300) : null,
         youtube_url_2:
-          !isSpeedKick && resolvedLevel === 'prestasi' && youtubeUrl2
+          !isSpeedKick && youtubeUrl2
             ? youtubeUrl2.slice(0, 300)
             : null,
         form2_start_seconds: form2StartSeconds,
-        poomsae_1: !isSpeedKick && poomsae1Raw ? poomsae1Raw.slice(0, 120) : null,
+        poomsae_1: !isSpeedKick ? resolvedPoomsaeNames.poomsae_1.slice(0, 120) : null,
         poomsae_2:
-          !isSpeedKick && resolvedLevel === 'prestasi' && poomsae2Raw
-            ? poomsae2Raw.slice(0, 120)
+          !isSpeedKick && resolvedPoomsaeNames.poomsae_2
+            ? resolvedPoomsaeNames.poomsae_2.slice(0, 120)
             : null,
         verification_status: 'menunggu',
         verification_notes: `Diimpor dari Excel (${sheetName})`,
@@ -492,8 +781,13 @@ export function ImportAthletesModal({
 }: ImportAthletesModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [defaultBranch, setDefaultBranch] = useState<DefaultBranch>('auto');
+  const [defaultLevel, setDefaultLevel] = useState<DefaultLevel>('auto');
+  const [defaultAgeGroup, setDefaultAgeGroup] = useState<DefaultAgeGroup>('auto');
+  const [defaultGender, setDefaultGender] = useState<DefaultGender>('auto');
   const [importBranchFilter, setImportBranchFilter] = useState<BranchFilter>('all');
   const [hideSkippedInPreview, setHideSkippedInPreview] = useState<boolean>(false);
+  const [ignoreSampleRows, setIgnoreSampleRows] = useState<boolean>(true);
+  const [forceImportExisting, setForceImportExisting] = useState<boolean>(false);
   const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
   const [fileName, setFileName] = useState<string>('');
   const [sheetNames, setSheetNames] = useState<string[]>([]);
@@ -529,6 +823,7 @@ export function ImportAthletesModal({
     const poomsaeRows = [
       {
         Cabang: 'Poomsae',
+        Kategori: 'U30 Putra Prestasi',
         Tipe_Poomsae: 'Recognized',
         Nama: 'Bayu Segara',
         Nama_Partner: '',
@@ -670,7 +965,7 @@ export function ImportAthletesModal({
         }
 
         const hints: Record<string, ExcelPemulaPlotHint> = {};
-        const parsed = parseWorkbookToAthletes(wb, 'ALL', defaultBranch, hints);
+        const parsed = parseWorkbookToAthletes(wb, 'ALL', defaultBranch, hints, ignoreSampleRows, defaultLevel, defaultAgeGroup, defaultGender);
         if (parsed.length === 0) {
           setErrorMsg(
             'Tidak ditemukan baris peserta yang valid. Pastikan ada kolom header "Nama" (atau "Nama_Atlet") pada baris pertama.'
@@ -712,12 +1007,27 @@ export function ImportAthletesModal({
     }
   };
 
-  const handleReparse = (nextSheet: string, nextBranch: DefaultBranch) => {
+  const handleReparse = (
+    nextSheet: string,
+    nextBranch: DefaultBranch,
+    nextIgnoreSample?: boolean,
+    nextLevel?: DefaultLevel,
+    nextAgeGroup?: DefaultAgeGroup,
+    nextGender?: DefaultGender
+  ) => {
     setSelectedSheet(nextSheet);
     setDefaultBranch(nextBranch);
+    const ignore = nextIgnoreSample ?? ignoreSampleRows;
+    if (nextIgnoreSample !== undefined) setIgnoreSampleRows(nextIgnoreSample);
+    const lvl = nextLevel ?? defaultLevel;
+    if (nextLevel !== undefined) setDefaultLevel(nextLevel);
+    const ageG = nextAgeGroup ?? defaultAgeGroup;
+    if (nextAgeGroup !== undefined) setDefaultAgeGroup(nextAgeGroup);
+    const gnd = nextGender ?? defaultGender;
+    if (nextGender !== undefined) setDefaultGender(nextGender);
     if (!workbook) return;
     const hints: Record<string, ExcelPemulaPlotHint> = {};
-    const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch, hints);
+    const parsed = parseWorkbookToAthletes(workbook, nextSheet, nextBranch, hints, ignore, lvl, ageG, gnd);
     setParsedAthletes(parsed);
     setExcelPlotHints(hints);
     if (parsed.length === 0) {
@@ -738,8 +1048,8 @@ export function ImportAthletesModal({
 
   const prepared = useMemo(() => {
     const currentExisting = existingAthletes ?? dbService.getAthletes();
-    return prepareAthletesForImport(parsedAthletes, currentExisting, importBranchFilter);
-  }, [parsedAthletes, existingAthletes, importBranchFilter]);
+    return prepareAthletesForImport(parsedAthletes, currentExisting, importBranchFilter, forceImportExisting);
+  }, [parsedAthletes, existingAthletes, importBranchFilter, forceImportExisting]);
 
   const totalSkipped = prepared.skippedExistingCount + prepared.skippedInFileCount;
   const visibleItems = useMemo(
@@ -753,15 +1063,22 @@ export function ImportAthletesModal({
   const handleCommitImport = () => {
     if (prepared.newAthletes.length === 0) return;
     const currentExisting = existingAthletes ?? dbService.getAthletes();
-    const excelDrawings = buildExcelPemulaDrawings(
+    const pemulaDrawings = buildExcelPemulaDrawings(
       prepared.newAthletes,
       excelPlotHints,
       currentExisting,
       dbService.getBracketDrawings()
     );
+    const speedKickDrawings = buildExcelSpeedKickDrawings(
+      prepared.newAthletes,
+      excelPlotHints,
+      currentExisting,
+      dbService.getBracketDrawings()
+    );
+    const allExcelDrawings = [...pemulaDrawings, ...speedKickDrawings];
     dbService.bulkAddAthletes(prepared.newAthletes);
-    if (excelDrawings.length > 0) {
-      void dbService.saveMultipleBracketDrawings(excelDrawings);
+    if (allExcelDrawings.length > 0) {
+      void dbService.saveMultipleBracketDrawings(allExcelDrawings);
     }
     onSuccess(prepared.newAthletes.length, totalSkipped);
     resetModalState();
@@ -858,7 +1175,7 @@ export function ImportAthletesModal({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => handleReparse(selectedSheet, opt.id)}
+                  onClick={() => handleReparse(selectedSheet, opt.id, ignoreSampleRows, defaultLevel, defaultAgeGroup, defaultGender)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                     defaultBranch === opt.id
                       ? opt.id === 'speed_kick'
@@ -871,6 +1188,113 @@ export function ImportAthletesModal({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-gray-500">Default Tingkatan (jika kolom kosong):</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'Otomatis (Kolom/Keyword)' },
+                  { id: 'prestasi', label: 'Default: Prestasi' },
+                  { id: 'pemula', label: 'Default: Pemula' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleReparse(selectedSheet, defaultBranch, ignoreSampleRows, opt.id, defaultAgeGroup, defaultGender)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    defaultLevel === opt.id
+                      ? 'bg-red-50 text-[#C8102E] border border-red-200'
+                      : 'bg-gray-50 text-gray-600 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-gray-500">Default Kelompok Umur (jika kosong):</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'Otomatis (Kolom/Keyword)' },
+                  { id: 'Pra-Cadet', label: 'Pra-Cadet' },
+                  { id: 'Cadet', label: 'Cadet' },
+                  { id: 'Junior', label: 'Junior' },
+                  { id: 'Senior', label: 'Senior' },
+                  { id: 'Usia Dini', label: 'Usia Dini' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleReparse(selectedSheet, defaultBranch, ignoreSampleRows, defaultLevel, opt.id, defaultGender)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    defaultAgeGroup === opt.id
+                      ? 'bg-red-50 text-[#C8102E] border border-red-200'
+                      : 'bg-gray-50 text-gray-600 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-gray-500">Default Gender (jika kosong):</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: 'Otomatis (Kolom/Keyword)' },
+                  { id: 'Putra', label: 'Putra' },
+                  { id: 'Putri', label: 'Putri' },
+                  { id: 'Campuran', label: 'Campuran' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleReparse(selectedSheet, defaultBranch, ignoreSampleRows, defaultLevel, defaultAgeGroup, opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                    defaultGender === opt.id
+                      ? 'bg-red-50 text-[#C8102E] border border-red-200'
+                      : 'bg-gray-50 text-gray-600 border border-gray-200 hover:bg-gray-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-100/60 mt-2 pt-2">
+            <label className="flex items-center gap-2 text-[11px] font-bold text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={ignoreSampleRows}
+                onChange={(e) => {
+                  const val = e.target.checked;
+                  setIgnoreSampleRows(val);
+                  handleReparse(selectedSheet, defaultBranch, val);
+                }}
+                className="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+              />
+              Otomatis abaikan baris contoh/template bawaan (Bayu Segara, Rafi Pratama, dll.)
+            </label>
+            <label className="flex items-center gap-2 text-[11px] font-bold text-emerald-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={forceImportExisting}
+                onChange={(e) => setForceImportExisting(e.target.checked)}
+                className="rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+              />
+              Paksa impor peserta (Force Import)
+            </label>
           </div>
         </div>
 

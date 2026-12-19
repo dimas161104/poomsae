@@ -161,10 +161,10 @@ export default function MonitorPage() {
       displayedFinalText = `${speedAverage.toFixed(2)}`;
       finalScoreSubtitle = 'Rata-rata 3 Juri (Poin Speed Kicking)';
     } else if (bothFormsComplete && matchFinalCalc && matchFinalCalc.finalScore !== null) {
-      displayedFinalText = matchFinalCalc.finalScore.toFixed(3);
-      finalScoreSubtitle = `Video 1: ${(matchFinalCalc.form1Score ?? 0).toFixed(3)} · Video 2: ${(matchFinalCalc.form2Score ?? 0).toFixed(3)}`;
+      displayedFinalText = matchFinalCalc.finalScore.toFixed(2);
+      finalScoreSubtitle = `Video 1: ${(matchFinalCalc.form1Score ?? 0).toFixed(2)} · Video 2: ${(matchFinalCalc.form2Score ?? 0).toFixed(2)}`;
     } else {
-      displayedFinalText = activeFormResult.averageScore.toFixed(3);
+      displayedFinalText = activeFormResult.averageScore.toFixed(2);
       finalScoreSubtitle = isTwoForms
         ? `Skor Resmi Video ${activeForm} (3/3 Juri)`
         : 'Nilai Akhir Resmi (3/3 Juri)';
@@ -298,21 +298,21 @@ export default function MonitorPage() {
                               {breakdown.isSpeedKick
                                 ? '-'
                                 : breakdown.form1Average !== null
-                                  ? breakdown.form1Average.toFixed(3)
+                                  ? breakdown.form1Average.toFixed(2)
                                   : '-'}
                             </td>
                             <td className="px-4 py-3 text-center font-mono">
                               {breakdown.isSpeedKick
                                 ? '-'
                                 : breakdown.form2Average !== null
-                                  ? breakdown.form2Average.toFixed(3)
+                                  ? breakdown.form2Average.toFixed(2)
                                   : '-'}
                             </td>
                             <td className="px-4 py-3 text-center font-mono font-black text-sm text-[#C8102E]">
                               {breakdown.overallAverage !== null
                                 ? breakdown.isSpeedKick
                                   ? `${breakdown.overallAverage.toFixed(2)} pts`
-                                  : breakdown.overallAverage.toFixed(3)
+                                  : breakdown.overallAverage.toFixed(2)
                                 : '-'}
                             </td>
                             <td className="px-4 py-3 text-center">

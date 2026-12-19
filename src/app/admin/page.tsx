@@ -271,6 +271,7 @@ function AdminContent() {
   const [newAthlete, setNewAthlete] = useState({
     name: '',
     athlete2_name: '',
+    idbagan: '',
     poomsae_style: 'Recognized' as PoomsaeStyle,
     level: 'prestasi' as AthleteLevel,
     participation_type: 'individu' as ParticipationType,
@@ -369,6 +370,19 @@ function AdminContent() {
     setAlertMessage(`Status atlet "${ath.name}" berhasil diubah menjadi ${status.toUpperCase()}`);
   };
 
+  const handleVerifyAllAthletes = () => {
+    const targets = filteredAthletes.filter((a) => a.verification_status !== 'terverifikasi');
+    if (targets.length === 0) {
+      setAlertMessage('Seluruh atlet pada daftar yang ditampilkan sudah berstatus Terverifikasi.');
+      return;
+    }
+    targets.forEach((a) => {
+      const updated = { ...a, verification_status: 'terverifikasi' as const };
+      dbService.updateAthlete(updated);
+    });
+    setAlertMessage(`Berhasil memverifikasi ${targets.length} atlet sekaligus!`);
+  };
+
   const handleUpdateYouTubeUrl = (id: string, url: string, slot: 1 | 2 = 1) => {
     const ath = athletes.find(a => a.id === id);
     if (!ath) return;
@@ -423,6 +437,7 @@ function AdminContent() {
     setEditingForm2Sec(hasStart ? String(split.seconds).padStart(2, '0') : '');
     setEditingAthlete({
       ...ath,
+      idbagan: ath.idbagan || '',
       level: isSpeedKick ? null : ath.level || (ath.category_type === 'festival' ? 'pemula' : 'prestasi'),
     });
   };
@@ -482,6 +497,7 @@ function AdminContent() {
         .toUpperCase(),
       category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
       category_name: resolvedCategoryName,
+      idbagan: (editingAthlete.idbagan || '').trim().slice(0, 100) || null,
       category_type: resolvedCategoryType,
       level: resolvedLevel,
       participation_type: resolvedParticipation,
@@ -493,13 +509,13 @@ function AdminContent() {
       contingent: (editingAthlete.contingent || '').trim() || '-',
       province: (editingAthlete.province || '').trim() || '-',
       youtube_url: trimmedUrl1 || null,
-      youtube_url_2: !isSpeedKick && resolvedLevel === 'prestasi' && trimmedUrl2 ? trimmedUrl2 : null,
-      form2_start_seconds: !isSpeedKick && resolvedLevel === 'prestasi'
+      youtube_url_2: !isSpeedKick && trimmedUrl2 ? trimmedUrl2 : null,
+      form2_start_seconds: !isSpeedKick
         ? combineMinSecToSeconds(editingForm2Min, editingForm2Sec)
         : null,
       poomsae_1: !isSpeedKick ? (editingAthlete.poomsae_1 || '').trim().slice(0, 120) || null : null,
       poomsae_2:
-        !isSpeedKick && resolvedLevel === 'prestasi'
+        !isSpeedKick
           ? (editingAthlete.poomsae_2 || '').trim().slice(0, 120) || null
           : null,
       verification_notes: (editingAthlete.verification_notes || '').trim() || null,
@@ -586,6 +602,7 @@ function AdminContent() {
       initials: trimmedName.split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 3).toUpperCase(),
       category_id: isSpeedKick ? 'cat-speed_kick' : `cat-poomsae-${resolvedCategoryType}`,
       category_name: resolvedCategoryName,
+      idbagan: newAthlete.idbagan.trim().slice(0, 100) || null,
       category_type: resolvedCategoryType,
       level: resolvedLevel,
       participation_type: resolvedParticipation,
@@ -596,16 +613,16 @@ function AdminContent() {
       dan_level: newAthlete.dan_level.trim() || (isSpeedKick ? 'Geup 4' : resolvedLevel === 'pemula' ? 'Geup 4' : 'Dan I'),
       youtube_url: newAthlete.youtube_url.trim() || null,
       youtube_url_2:
-        !isSpeedKick && resolvedLevel === 'prestasi' && newAthlete.youtube_url_2.trim()
+        !isSpeedKick && newAthlete.youtube_url_2.trim()
           ? newAthlete.youtube_url_2.trim()
           : null,
       form2_start_seconds:
-        !isSpeedKick && resolvedLevel === 'prestasi'
+        !isSpeedKick
           ? combineMinSecToSeconds(newAthlete.form2_start_min, newAthlete.form2_start_sec)
           : null,
       poomsae_1: !isSpeedKick ? newAthlete.poomsae_1.trim().slice(0, 120) || null : null,
       poomsae_2:
-        !isSpeedKick && resolvedLevel === 'prestasi'
+        !isSpeedKick
           ? newAthlete.poomsae_2.trim().slice(0, 120) || null
           : null,
       verification_status: 'terverifikasi',
@@ -621,6 +638,7 @@ function AdminContent() {
     setNewAthlete({
       name: '',
       athlete2_name: '',
+      idbagan: '',
       poomsae_style: newAthlete.poomsae_style,
       level: newAthlete.level,
       participation_type: 'individu',
@@ -2191,7 +2209,7 @@ function AdminContent() {
                         <span className="text-[10px] text-gray-400 font-bold uppercase">Skor Saat Ini</span>
                         <div className="text-3xl font-mono font-black text-[#C8102E]">
                           {currentArenaMatch.final_score !== null && currentArenaMatch.final_score !== undefined
-                            ? currentArenaMatch.final_score.toFixed(3)
+                            ? currentArenaMatch.final_score.toFixed(2)
                             : (currentArenaMatch.speed_kick_total_points ? `${currentArenaMatch.speed_kick_total_points} Pts` : '-')}
                         </div>
                       </div>
@@ -2694,13 +2712,26 @@ function AdminContent() {
                       <label className="block font-bold text-[#C8102E] mb-1">
                         Nama Taegeuk / Gerakan (Pemula — 1 Gerakan)
                       </label>
-                      <Input
-                        list="poomsae-taegeuk-suggestions"
-                        placeholder="Contoh: Taegeuk 1 Jang / Taegeuk 4 Jang"
-                        value={newAthlete.poomsae_1}
-                        onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
-                        className="text-xs h-9"
-                      />
+                      {newAthlete.poomsae_style === 'Recognized' ? (
+                        <select
+                          value={newAthlete.poomsae_1}
+                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                          className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                        >
+                          <option value="">-- Pilih Standar WT Recognized --</option>
+                          {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <Input
+                          list="poomsae-taegeuk-suggestions"
+                          placeholder="Contoh: Freestyle Poomsae Routine A"
+                          value={newAthlete.poomsae_1}
+                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                          className="text-xs h-9"
+                        />
+                      )}
                     </div>
                   )}
 
@@ -2710,25 +2741,51 @@ function AdminContent() {
                         <label className="block font-bold text-[#C8102E] mb-1">
                           Nama Taegeuk / Gerakan 1 (Prestasi)
                         </label>
-                        <Input
-                          list="poomsae-taegeuk-suggestions"
-                          placeholder="Contoh: Koryo"
-                          value={newAthlete.poomsae_1}
-                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
-                          className="text-xs h-9"
-                        />
+                        {newAthlete.poomsae_style === 'Recognized' ? (
+                          <select
+                            value={newAthlete.poomsae_1}
+                            onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                            className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                          >
+                            <option value="">-- Pilih Poomsae 1 --</option>
+                            {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <Input
+                            list="poomsae-taegeuk-suggestions"
+                            placeholder="Contoh: Freestyle Poomsae 1"
+                            value={newAthlete.poomsae_1}
+                            onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_1: e.target.value })}
+                            className="text-xs h-9"
+                          />
+                        )}
                       </div>
                       <div>
                         <label className="block font-bold text-[#C8102E] mb-1">
                           Nama Taegeuk / Gerakan 2 (Prestasi)
                         </label>
-                        <Input
-                          list="poomsae-taegeuk-suggestions"
-                          placeholder="Contoh: Taegeuk 8 Jang"
-                          value={newAthlete.poomsae_2}
-                          onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_2: e.target.value })}
-                          className="text-xs h-9 border-red-200 bg-red-50/20"
-                        />
+                        {newAthlete.poomsae_style === 'Recognized' ? (
+                          <select
+                            value={newAthlete.poomsae_2}
+                            onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_2: e.target.value })}
+                            className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold border-red-200 bg-red-50/20"
+                          >
+                            <option value="">-- Pilih Poomsae 2 --</option>
+                            {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <Input
+                            list="poomsae-taegeuk-suggestions"
+                            placeholder="Contoh: Freestyle Poomsae 2"
+                            value={newAthlete.poomsae_2}
+                            onChange={(e) => setNewAthlete({ ...newAthlete, poomsae_2: e.target.value })}
+                            className="text-xs h-9 border-red-200 bg-red-50/20"
+                          />
+                        )}
                       </div>
                     </>
                   )}
@@ -2878,6 +2935,16 @@ function AdminContent() {
                     className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50"
                   >
                     <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Import Peserta dari Excel (.xlsx)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={filteredAthletes.length === 0}
+                    onClick={handleVerifyAllAthletes}
+                    className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50 disabled:opacity-45"
+                  >
+                    <CheckCircle className="w-4 h-4 text-emerald-600" /> Verifikasi Semua ({filteredAthletes.length})
                   </Button>
                   <Button
                     variant="outline"
@@ -3091,6 +3158,7 @@ function AdminContent() {
                   <thead>
                     <tr className="bg-gray-200/80 text-gray-800 font-bold uppercase text-[10px] tracking-wide border-b-2 border-gray-300">
                       <th className="py-3 px-2.5 text-center w-11 border-r border-gray-300 whitespace-nowrap">#</th>
+                      <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap">ID Bagan</th>
                       <th className="py-3 px-3 border-r border-gray-300 whitespace-nowrap min-w-[180px]">Nama Atlet</th>
                       {athleteBranchFilter === 'speed_kick' ? (
                         <>
@@ -3130,6 +3198,15 @@ function AdminContent() {
                       >
                         <td className="py-2.5 px-2.5 text-center align-middle font-bold text-gray-600 tabular-nums border-r border-gray-200">
                           {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3 align-middle border-r border-gray-200 whitespace-nowrap">
+                          {a.idbagan ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-[11px] font-bold">
+                              {a.idbagan}
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">—</span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 align-middle border-r border-gray-200">
                           <div className="font-bold text-gray-900 leading-snug">{a.name}</div>
@@ -3200,54 +3277,111 @@ function AdminContent() {
                                     <span className="text-[10px] font-black text-gray-600 w-5 shrink-0">
                                       G1
                                     </span>
+                                    {!a.category_name?.toLowerCase().includes('freestyle') ? (
+                                      <select
+                                        key={`${a.id}-p1-${a.poomsae_1 || ''}`}
+                                        aria-label={`Nama Taegeuk 1 ${a.name}`}
+                                        defaultValue={a.poomsae_1 || ''}
+                                        onChange={(e) => {
+                                          if (e.target.value !== (a.poomsae_1 || '')) {
+                                            handleUpdatePoomsaeName(a.id, 1, e.target.value);
+                                          }
+                                        }}
+                                        className="text-[11px] h-7 w-40 rounded border border-gray-300 bg-white px-1.5 font-medium"
+                                      >
+                                        <option value="">-- Poomsae 1 --</option>
+                                        {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <Input
+                                        key={`${a.id}-p1-${a.poomsae_1 || ''}`}
+                                        list="poomsae-taegeuk-suggestions"
+                                        aria-label={`Nama Taegeuk 1 ${a.name}`}
+                                        defaultValue={a.poomsae_1 || ''}
+                                        onBlur={(e) => {
+                                          if (e.target.value.trim() !== (a.poomsae_1 || '')) {
+                                            handleUpdatePoomsaeName(a.id, 1, e.target.value);
+                                          }
+                                        }}
+                                        placeholder="Taegeuk 1 (Koryo...)"
+                                        className="text-[11px] h-7 w-40 bg-white border-gray-300"
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
+                                      G2
+                                    </span>
+                                    {!a.category_name?.toLowerCase().includes('freestyle') ? (
+                                      <select
+                                        key={`${a.id}-p2-${a.poomsae_2 || ''}`}
+                                        aria-label={`Nama Taegeuk 2 ${a.name}`}
+                                        defaultValue={a.poomsae_2 || ''}
+                                        onChange={(e) => {
+                                          if (e.target.value !== (a.poomsae_2 || '')) {
+                                            handleUpdatePoomsaeName(a.id, 2, e.target.value);
+                                          }
+                                        }}
+                                        className="text-[11px] h-7 w-40 rounded border border-red-200 bg-white px-1.5 font-medium"
+                                      >
+                                        <option value="">-- Poomsae 2 --</option>
+                                        {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    ) : (
+                                      <Input
+                                        key={`${a.id}-p2-${a.poomsae_2 || ''}`}
+                                        list="poomsae-taegeuk-suggestions"
+                                        aria-label={`Nama Taegeuk 2 ${a.name}`}
+                                        defaultValue={a.poomsae_2 || ''}
+                                        onBlur={(e) => {
+                                          if (e.target.value.trim() !== (a.poomsae_2 || '')) {
+                                            handleUpdatePoomsaeName(a.id, 2, e.target.value);
+                                          }
+                                        }}
+                                        placeholder="Taegeuk 2 (Taegeuk 8...)"
+                                        className="text-[11px] h-7 w-40 border-red-200 bg-white"
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  {!a.category_name?.toLowerCase().includes('freestyle') ? (
+                                    <select
+                                      key={`${a.id}-p1-${a.poomsae_1 || ''}`}
+                                      aria-label={`Nama Taegeuk ${a.name}`}
+                                      defaultValue={a.poomsae_1 || ''}
+                                      onChange={(e) => {
+                                        if (e.target.value !== (a.poomsae_1 || '')) {
+                                          handleUpdatePoomsaeName(a.id, 1, e.target.value);
+                                        }
+                                      }}
+                                      className="text-[11px] h-7 w-44 rounded border border-gray-300 bg-white px-1.5 font-medium"
+                                    >
+                                      <option value="">-- Pilih Poomsae --</option>
+                                      {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                        <option key={opt} value={opt}>{opt}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
                                     <Input
                                       key={`${a.id}-p1-${a.poomsae_1 || ''}`}
                                       list="poomsae-taegeuk-suggestions"
-                                      aria-label={`Nama Taegeuk 1 ${a.name}`}
+                                      aria-label={`Nama Taegeuk ${a.name}`}
                                       defaultValue={a.poomsae_1 || ''}
                                       onBlur={(e) => {
                                         if (e.target.value.trim() !== (a.poomsae_1 || '')) {
                                           handleUpdatePoomsaeName(a.id, 1, e.target.value);
                                         }
                                       }}
-                                      placeholder="Taegeuk 1 (Koryo...)"
-                                      className="text-[11px] h-7 w-40 bg-white border-gray-300"
+                                      placeholder="Taegeuk 1 Jang..."
+                                      className="text-[11px] h-7 w-44 bg-white border-gray-300"
                                     />
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[10px] font-black text-[#C8102E] w-5 shrink-0">
-                                      G2
-                                    </span>
-                                    <Input
-                                      key={`${a.id}-p2-${a.poomsae_2 || ''}`}
-                                      list="poomsae-taegeuk-suggestions"
-                                      aria-label={`Nama Taegeuk 2 ${a.name}`}
-                                      defaultValue={a.poomsae_2 || ''}
-                                      onBlur={(e) => {
-                                        if (e.target.value.trim() !== (a.poomsae_2 || '')) {
-                                          handleUpdatePoomsaeName(a.id, 2, e.target.value);
-                                        }
-                                      }}
-                                      placeholder="Taegeuk 2 (Taegeuk 8...)"
-                                      className="text-[11px] h-7 w-40 border-red-200 bg-white"
-                                    />
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-1.5">
-                                  <Input
-                                    key={`${a.id}-p1-${a.poomsae_1 || ''}`}
-                                    list="poomsae-taegeuk-suggestions"
-                                    aria-label={`Nama Taegeuk ${a.name}`}
-                                    defaultValue={a.poomsae_1 || ''}
-                                    onBlur={(e) => {
-                                      if (e.target.value.trim() !== (a.poomsae_1 || '')) {
-                                        handleUpdatePoomsaeName(a.id, 1, e.target.value);
-                                      }
-                                    }}
-                                    placeholder="Taegeuk 1 Jang..."
-                                    className="text-[11px] h-7 w-44 bg-white border-gray-300"
-                                  />
+                                  )}
                                 </div>
                               )}
                             </td>
@@ -3726,18 +3860,41 @@ function AdminContent() {
                         />
                       </div>
 
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">ID Bagan / Kategori (File Sumber)</label>
+                        <Input
+                          value={editingAthlete.idbagan || ''}
+                          onChange={(e) => setEditingAthlete({ ...editingAthlete, idbagan: e.target.value })}
+                          placeholder="ID Bagan"
+                          className="text-xs h-9 font-mono"
+                        />
+                      </div>
+
                       {editingAthleteBranch === 'poomsae' && editingAthlete.level === 'pemula' && (
                         <div className="sm:col-span-2">
                           <label className="block font-bold text-[#C8102E] mb-1">
                             Nama Taegeuk / Gerakan (Pemula — 1 Gerakan)
                           </label>
-                          <Input
-                            list="poomsae-taegeuk-suggestions"
-                            value={editingAthlete.poomsae_1 || ''}
-                            onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
-                            placeholder="Contoh: Taegeuk 1 Jang / Taegeuk 4 Jang"
-                            className="text-xs h-9"
-                          />
+                          {editingPoomsaeStyle === 'Recognized' ? (
+                            <select
+                              value={editingAthlete.poomsae_1 || ''}
+                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                              className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                            >
+                              <option value="">-- Pilih Standar WT Recognized --</option>
+                              {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                <option key={opt} value={opt}>{opt}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <Input
+                              list="poomsae-taegeuk-suggestions"
+                              value={editingAthlete.poomsae_1 || ''}
+                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                              placeholder="Contoh: Freestyle Poomsae Routine"
+                              className="text-xs h-9"
+                            />
+                          )}
                         </div>
                       )}
 
@@ -3747,25 +3904,51 @@ function AdminContent() {
                             <label className="block font-bold text-[#C8102E] mb-1">
                               Nama Taegeuk / Gerakan 1 (Prestasi)
                             </label>
-                            <Input
-                              list="poomsae-taegeuk-suggestions"
-                              value={editingAthlete.poomsae_1 || ''}
-                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
-                              placeholder="Contoh: Koryo"
-                              className="text-xs h-9"
-                            />
+                            {editingPoomsaeStyle === 'Recognized' ? (
+                              <select
+                                value={editingAthlete.poomsae_1 || ''}
+                                onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                                className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
+                              >
+                                <option value="">-- Pilih Poomsae 1 --</option>
+                                {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                  <option key={opt} value={opt}>{opt}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <Input
+                                list="poomsae-taegeuk-suggestions"
+                                value={editingAthlete.poomsae_1 || ''}
+                                onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_1: e.target.value })}
+                                placeholder="Contoh: Freestyle 1"
+                                className="text-xs h-9"
+                              />
+                            )}
                           </div>
                           <div>
                             <label className="block font-bold text-[#C8102E] mb-1">
                               Nama Taegeuk / Gerakan 2 (Prestasi)
                             </label>
-                            <Input
-                              list="poomsae-taegeuk-suggestions"
-                              value={editingAthlete.poomsae_2 || ''}
-                              onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_2: e.target.value })}
-                              placeholder="Contoh: Taegeuk 8 Jang"
-                              className="text-xs h-9 border-red-200 bg-red-50/20"
-                            />
+                            {editingPoomsaeStyle === 'Recognized' ? (
+                              <select
+                                value={editingAthlete.poomsae_2 || ''}
+                                onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_2: e.target.value })}
+                                className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold border-red-200 bg-red-50/20"
+                              >
+                                <option value="">-- Pilih Poomsae 2 --</option>
+                                {POOMSAE_TAEGEUK_SUGGESTIONS.filter(item => item !== 'Freestyle Poomsae').map((opt) => (
+                                  <option key={opt} value={opt}>{opt}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <Input
+                                list="poomsae-taegeuk-suggestions"
+                                value={editingAthlete.poomsae_2 || ''}
+                                onChange={(e) => setEditingAthlete({ ...editingAthlete, poomsae_2: e.target.value })}
+                                placeholder="Contoh: Freestyle 2"
+                                className="text-xs h-9 border-red-200 bg-red-50/20"
+                              />
+                            )}
                           </div>
                         </>
                       )}
@@ -6840,7 +7023,7 @@ function AdminContent() {
               Atlet: <span className="font-bold text-gray-900">{scoreToClear?.athlete?.name || '-'}</span> ({scoreToClear?.category_name}) • Skor saat ini:{' '}
               <span className="font-mono font-bold text-[#C8102E]">
                 {scoreToClear?.final_score !== null && scoreToClear?.final_score !== undefined
-                  ? scoreToClear.final_score.toFixed(3)
+                  ? scoreToClear.final_score.toFixed(2)
                   : '-'}
               </span>
             </DialogDescription>

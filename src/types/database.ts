@@ -101,6 +101,7 @@ export interface Athlete {
   initials: string | null;
   category_id: string | null;
   category_name?: string;
+  idbagan?: string | null;
   category_type: CategoryType; // 'prestasi' | 'festival' | 'speed_kick'
   level: AthleteLevel | null; // 'pemula' | 'prestasi' for Poomsae; null for Speed Kicking
   participation_type: ParticipationType; // 'individu' | 'pair'

@@ -507,6 +507,7 @@ function toAthletePayload(a: Athlete, isCreate: boolean): Record<string, unknown
     initials: clampString(a.initials, 16),
     category_id: clampString(a.category_id, 64),
     category_name: clampString(a.category_name, 160),
+    idbagan: clampString(a.idbagan, 100),
     category_type: a.category_type,
     level: normalizedLevel,
     participation_type: isSpeedKick ? 'individu' : a.participation_type,
@@ -844,19 +845,19 @@ class DataService {
       athletesQuery,
       (snapshot) => {
         this.firestoreSyncedDocs.athletes.clear();
+        const cloudList: Athlete[] = [];
         if (!snapshot.empty) {
           this.hasReceivedCloudAthletes = true;
-          const list: Athlete[] = [];
           snapshot.forEach((d) => {
             this.firestoreSyncedDocs.athletes.add(d.id);
-            list.push(d.data() as Athlete);
+            cloudList.push(d.data() as Athlete);
           });
-          this.athletes = list;
-          this.saveLocalSliceAndNotify('athletes');
-        } else if (this.hasReceivedCloudAthletes || this.firestoreSyncedDocs.settings) {
-          this.athletes = [];
-          this.saveLocalSliceAndNotify('athletes');
         }
+        const mergedMap = new Map<string, Athlete>();
+        this.athletes.forEach((a) => mergedMap.set(a.id, a));
+        cloudList.forEach((a) => mergedMap.set(a.id, a));
+        this.athletes = Array.from(mergedMap.values());
+        this.saveLocalSliceAndNotify('athletes');
       },
       (error) => {
         try {
@@ -1045,19 +1046,19 @@ class DataService {
       verifiedAthletesQuery,
       (snapshot) => {
         if (this.canWriteToFirestore() && !allowFallbackWhenAuth) return;
+        const cloudList: Athlete[] = [];
         if (!snapshot.empty) {
           this.hasReceivedCloudAthletes = true;
-          const list: Athlete[] = [];
           snapshot.forEach((d) => {
             this.firestoreSyncedDocs.athletes.add(d.id);
-            list.push(d.data() as Athlete);
+            cloudList.push(d.data() as Athlete);
           });
-          this.athletes = list;
-          this.saveLocalSliceAndNotify('athletes');
-        } else if (this.hasReceivedCloudAthletes || this.firestoreSyncedDocs.settings) {
-          this.athletes = [];
-          this.saveLocalSliceAndNotify('athletes');
         }
+        const mergedMap = new Map<string, Athlete>();
+        this.athletes.forEach((a) => mergedMap.set(a.id, a));
+        cloudList.forEach((a) => mergedMap.set(a.id, a));
+        this.athletes = Array.from(mergedMap.values());
+        this.saveLocalSliceAndNotify('athletes');
       },
       (error) => {
         try {

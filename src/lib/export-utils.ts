@@ -63,10 +63,10 @@ export function exportMatchesToCSV(
       }
       if (item.form1Score !== null && item.form2Score !== null) {
         return escapeCsvCell(
-          `${(item.combinedScore ?? 0).toFixed(3)} (F1:${item.form1Score.toFixed(2)} / F2:${item.form2Score.toFixed(2)})`
+          `${(item.combinedScore ?? 0).toFixed(2)} (F1:${item.form1Score.toFixed(2)} / F2:${item.form2Score.toFixed(2)})`
         );
       }
-      return (item.combinedScore ?? 0).toFixed(3);
+      return (item.combinedScore ?? 0).toFixed(2);
     });
     const judgeNamesText = breakdown.perJudge
       .filter((j) => j.hasScore)
@@ -91,12 +91,12 @@ export function exportMatchesToCSV(
       ...judgeScoreCells,
       breakdown.submittedJudgeCount,
       escapeCsvCell(judgeNamesText || '-'),
-      breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-',
-      breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-',
+      breakdown.form1Average !== null ? breakdown.form1Average.toFixed(2) : '-',
+      breakdown.form2Average !== null ? breakdown.form2Average.toFixed(2) : '-',
       breakdown.overallAverage !== null
         ? breakdown.isSpeedKick
           ? breakdown.overallAverage.toFixed(2)
-          : breakdown.overallAverage.toFixed(3)
+          : breakdown.overallAverage.toFixed(2)
         : '-',
       breakdown.isSpeedKick && breakdown.overallAverage !== null ? breakdown.overallAverage.toFixed(2) : '-',
     ];
@@ -153,7 +153,7 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
           }
           const scoreText = breakdown.isSpeedKick
             ? (j.speedKickPoints ?? 0).toFixed(1)
-            : (j.combinedScore ?? 0).toFixed(3);
+            : (j.combinedScore ?? 0).toFixed(2);
           return `<td style="text-align: center; font-family: monospace;">
             <strong>${scoreText}</strong>
             ${j.judgeName ? `<br/><span style="font-size: 9px; color: #666; font-family: sans-serif;">${escapeHtml(j.judgeName)}</span>` : ''}
@@ -176,14 +176,14 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
         <span style="font-size: 10px; color: #444;">${escapeHtml([m.category_type === 'speed_kick' ? null : m.level?.toUpperCase(), m.participation_type.toUpperCase(), m.round.toUpperCase()].filter(Boolean).join(' • '))}</span>
       </td>
       ${judgeCellsHtml}
-      <td style="text-align: center;">${breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}</td>
-      <td style="text-align: center;">${breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}</td>
+      <td style="text-align: center;">${breakdown.form1Average !== null ? breakdown.form1Average.toFixed(2) : '-'}</td>
+      <td style="text-align: center;">${breakdown.form2Average !== null ? breakdown.form2Average.toFixed(2) : '-'}</td>
       <td style="text-align: center; font-size: 12px; font-weight: bold; color: #b91c1c;">
         ${
           breakdown.overallAverage !== null
             ? breakdown.isSpeedKick
               ? `${breakdown.overallAverage.toFixed(2)} pts`
-              : breakdown.overallAverage.toFixed(3)
+              : breakdown.overallAverage.toFixed(2)
             : '-'
         }
       </td>

@@ -219,7 +219,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
                             <div className="font-bold text-gray-800">
                               {breakdown.isSpeedKick
                                 ? `${(j.speedKickPoints ?? 0).toFixed(1)}`
-                                : (j.combinedScore ?? 0).toFixed(3)}
+                                : (j.combinedScore ?? 0).toFixed(2)}
                             </div>
                             {j.judgeName && (
                               <div className="text-[9px] text-gray-400 truncate max-w-[68px] mx-auto font-sans">
@@ -230,16 +230,16 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
                         );
                       })}
                       <td className="py-3 px-3 text-center font-mono">
-                        {breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}
+                        {breakdown.form1Average !== null ? breakdown.form1Average.toFixed(2) : '-'}
                       </td>
                       <td className="py-3 px-3 text-center font-mono">
-                        {breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}
+                        {breakdown.form2Average !== null ? breakdown.form2Average.toFixed(2) : '-'}
                       </td>
                       <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
                         {breakdown.overallAverage !== null
                           ? breakdown.isSpeedKick
                             ? `${breakdown.overallAverage.toFixed(2)} pts`
-                            : breakdown.overallAverage.toFixed(3)
+                            : breakdown.overallAverage.toFixed(2)
                           : '-'}
                       </td>
                       <td className="py-3 px-3 text-center">

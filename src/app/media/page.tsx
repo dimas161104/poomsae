@@ -85,6 +85,7 @@ export default function MediaProjectorPage() {
   const [arenaRoster, setArenaRoster] = useState<Record<string, string>>({});
   const [highlightedJudges, setHighlightedJudges] = useState<Record<string, boolean>>({});
   const [scorePulse, setScorePulse] = useState(false);
+  const [revealFinalScore, setRevealFinalScore] = useState(false);
   const prevScoreSnapshotRef = useRef<{
     contextKey: string;
     signatures: Record<string, string>;
@@ -188,6 +189,23 @@ export default function MediaProjectorPage() {
     isTwoForms,
     Boolean(isSpeedKick)
   );
+  const form2Ready = mediaSummary.form2Score !== null;
+
+  useEffect(() => {
+    if (!isTwoForms) {
+      setRevealFinalScore(true);
+      return;
+    }
+    if (!form2Ready) {
+      setRevealFinalScore(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRevealFinalScore(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [isTwoForms, form2Ready, currentMatch?.id]);
+
   const allActiveJudgesSubmitted = mediaSummary.isMainScoreReady;
   const mainScoreDisplay = mediaSummary.mainScoreDisplay;
 
@@ -627,7 +645,7 @@ export default function MediaProjectorPage() {
                           }`}
                         >
                           {mediaSummary.form1Score !== null
-                            ? mediaSummary.form1Score.toFixed(3)
+                            ? mediaSummary.form1Score.toFixed(2)
                             : '0.00'}
                         </div>
                         <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
@@ -666,7 +684,7 @@ export default function MediaProjectorPage() {
                           }`}
                         >
                           {mediaSummary.form2Score !== null
-                            ? mediaSummary.form2Score.toFixed(3)
+                            ? mediaSummary.form2Score.toFixed(2)
                             : '0.00'}
                         </div>
                         <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400 tabular-nums">
@@ -679,7 +697,7 @@ export default function MediaProjectorPage() {
                       {/* NILAI AKHIR (RATA-RATA 2 GERAKAN) */}
                       <div
                         className={`rounded-2xl border-2 px-4 py-[1vh] text-center transition-all ${
-                          mediaSummary.finalScore !== null
+                          revealFinalScore && mediaSummary.finalScore !== null
                             ? 'bg-[#102b12] border-[#1DB900] shadow-md'
                             : 'bg-[#151515] border-neutral-800'
                         }`}
@@ -689,14 +707,14 @@ export default function MediaProjectorPage() {
                         </div>
                         <div
                           className={`font-black tabular-nums leading-tight mt-0.5 text-[clamp(1.6rem,3.4vw,3.4rem)] ${
-                            mediaSummary.finalScore !== null ? 'text-[#1DB900]' : 'text-neutral-600'
+                            revealFinalScore && mediaSummary.finalScore !== null ? 'text-[#1DB900]' : 'text-neutral-600'
                           }`}
                         >
-                          {mediaSummary.finalScore !== null
-                            ? mediaSummary.finalScore.toFixed(3)
-                            : '0.00'}
+                          {revealFinalScore && mediaSummary.finalScore !== null
+                            ? mediaSummary.finalScore.toFixed(2)
+                            : form2Ready ? 'Menunggu...' : '0.00'}
                         </div>
-                        {mediaSummary.finalScore !== null && (
+                        {revealFinalScore && mediaSummary.finalScore !== null && (
                           <div className="text-[clamp(0.6rem,0.85vw,0.8rem)] font-semibold text-neutral-400">
                             Rata-rata 2 Gerakan
                           </div>
@@ -791,27 +809,27 @@ export default function MediaProjectorPage() {
                                 {j && j.hasScore
                                   ? breakdown.isSpeedKick
                                     ? (j.speedKickPoints ?? 0).toFixed(1)
-                                    : (j.combinedScore ?? 0).toFixed(3)
+                                    : (j.combinedScore ?? 0).toFixed(2)
                                   : '-'}
                               </td>
                             );
                           })}
                           <td className="py-3 px-4 text-right font-bold text-[#FF4D4D] tabular-nums">
                             {breakdown.form1Average !== null
-                              ? breakdown.form1Average.toFixed(3)
+                              ? breakdown.form1Average.toFixed(2)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-bold text-[#4D79FF] tabular-nums">
                             {breakdown.form2Average !== null
-                              ? breakdown.form2Average.toFixed(3)
+                              ? breakdown.form2Average.toFixed(2)
                               : '-'}
                           </td>
                           <td className="py-3 px-4 text-right font-extrabold text-[#1DB900] text-lg tabular-nums">
                             {breakdown.overallAverage !== null
                               ? breakdown.isSpeedKick
                                 ? breakdown.overallAverage.toFixed(2)
-                                : breakdown.overallAverage.toFixed(3)
-                              : '0.000'}
+                                : breakdown.overallAverage.toFixed(2)
+                              : '0.00'}
                           </td>
                         </tr>
                       );

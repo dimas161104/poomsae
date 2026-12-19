@@ -408,7 +408,7 @@ export function MiniMediaPreview({
                   }`}
                 >
                   {mediaSummary.form1Score !== null
-                    ? mediaSummary.form1Score.toFixed(3)
+                    ? mediaSummary.form1Score.toFixed(2)
                     : `${mediaSummary.form1SubmittedCount}/${positions.length}`}
                 </div>
               </div>
@@ -431,7 +431,7 @@ export function MiniMediaPreview({
                   }`}
                 >
                   {mediaSummary.form2Score !== null
-                    ? mediaSummary.form2Score.toFixed(3)
+                    ? mediaSummary.form2Score.toFixed(2)
                     : `${mediaSummary.form2SubmittedCount}/${positions.length}`}
                 </div>
               </div>
@@ -451,7 +451,7 @@ export function MiniMediaPreview({
                     mediaSummary.finalScore !== null ? 'text-[#1DB900]' : 'text-neutral-500'
                   }`}
                 >
-                  {mediaSummary.finalScore !== null ? mediaSummary.finalScore.toFixed(3) : '0.00'}
+                  {mediaSummary.finalScore !== null ? mediaSummary.finalScore.toFixed(2) : '0.00'}
                 </div>
               </div>
             </div>
