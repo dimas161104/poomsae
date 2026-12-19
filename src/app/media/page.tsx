@@ -515,15 +515,7 @@ export default function MediaProjectorPage() {
                   const isCutoff = !isSpeedKick && Boolean(detail?.is_highest || detail?.is_lowest);
                   const isOddRow = idx % 2 === 0;
 
-                  const redValue = isSpeedKick
-                    ? speedDetail
-                      ? String(
-                          (speedDetail.punches || 0) +
-                            (speedDetail.body_kicks || 0) +
-                            (speedDetail.head_kicks || 0) +
-                            (speedDetail.spin_head_kicks || 0)
-                        )
-                      : '0'
+                  const redValue = isSpeedKick ? speedDetail ? ((speedDetail.punches || 0) + (speedDetail.body_kicks || 0) + (speedDetail.head_kicks || 0) + (speedDetail.spin_head_kicks || 0)).toFixed(1) : '0.0'
                     : detail
                       ? formatPresentationValue(detail.accuracy)
                       : '0.0';
