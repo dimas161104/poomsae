@@ -292,6 +292,7 @@ export default function OperatorPage() {
   // Direct athlete picker filters
   const [athleteSearch, setAthleteSearch] = useState('');
   const [athleteBranchFilter, setAthleteBranchFilter] = useState<'all' | 'poomsae' | 'speed_kick'>('all');
+  const [sortByWinner, setSortByWinner] = useState<boolean>(true);
 
   // Sync with operator session on mount
   useEffect(() => {
@@ -741,6 +742,31 @@ export default function OperatorPage() {
           </div>
         )}
 
+        {/* Prominent Sorting Banner Bar */}
+        <div className="bg-gradient-to-r from-slate-900 to-[#C8102E] text-white p-4 rounded-2xl shadow-md flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+              <Trophy className="w-6 h-6 text-amber-300" />
+            </div>
+            <div>
+              <div className="font-black text-sm">Pengaturan Urutan Pemenang Bagan &amp; Pool</div>
+              <div className="text-xs text-slate-300">
+                {sortByWinner ? 'Aktif: Juara 1 (Emas) diposisikan di urutan teratas' : 'Urutan standar (Drawing/Abjad)'}
+              </div>
+            </div>
+          </div>
+          <Button
+            type="button"
+            onClick={() => setSortByWinner((prev) => !prev)}
+            className={`font-black text-xs gap-2 px-5 py-2.5 shadow-md cursor-pointer ${
+              sortByWinner ? 'bg-amber-400 text-amber-950 hover:bg-amber-300' : 'bg-white text-gray-900 hover:bg-gray-100'
+            }`}
+          >
+            <Trophy className="w-4 h-4 text-amber-600" />
+            <span>{sortByWinner ? '✓ Urutan Pemenang (1, 2, 3) Aktif' : 'Aktifkan Urutan Pemenang (1, 2, 3)'}</span>
+          </Button>
+        </div>
+
         {/* Full-Width Operator Workspace: EKSEKUSI BAGAN & PILIH ATLET */}
         <div className="space-y-4">
             {/* Sub-tab Switcher */}
@@ -791,6 +817,20 @@ export default function OperatorPage() {
                   <UserCheck className="w-3.5 h-3.5" /> Pilih Atlet Langsung ({athletes.length})
                 </button>
               </div>
+
+              <Button
+                type="button"
+                size="sm"
+                variant={sortByWinner ? 'default' : 'outline'}
+                onClick={() => setSortByWinner((prev) => !prev)}
+                className={`text-xs font-bold gap-1.5 cursor-pointer ${
+                  sortByWinner ? 'bg-[#C8102E] hover:bg-[#9B0C23] text-white' : 'border-gray-300 text-gray-700'
+                }`}
+                title="Urutkan semua pool & bagan berdasarkan pemenang (Juara 1 Emas di atas)"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>{sortByWinner ? 'Urutan Pemenang (1, 2, 3 Aktif)' : 'Urutkan Pemenang (1, 2, 3)'}</span>
+              </Button>
             </div>
 
             {/* SUB-TAB A: BAGAN PRESTASI POOMSAE */}
@@ -1515,7 +1555,20 @@ export default function OperatorPage() {
                                             </Badge>
                                           </div>
                                           <div className="divide-y divide-gray-200 flex-1">
-                                            {filteredAthletes.map((ath) => {
+                              {[...filteredAthletes].sort((a, b) => {
+                                if (!sortByWinner) {
+                                  return pool.athletes.findIndex((p) => p.id === a.id) - pool.athletes.findIndex((p) => p.id === b.id);
+                                }
+                                const sa = poolStanding.byAthleteId[a.id];
+                                const sb = poolStanding.byAthleteId[b.id];
+                                const rankA = sa?.rank ?? 999;
+                                const rankB = sb?.rank ?? 999;
+                                if (rankA !== rankB) return rankA - rankB;
+                                const scoreA = sa?.score ?? -1;
+                                const scoreB = sb?.score ?? -1;
+                                if (scoreA !== scoreB) return scoreB - scoreA;
+                                return a.name.localeCompare(b.name, 'id');
+                              }).map((ath) => {
                                               const originalIdx = pool.athletes.findIndex((p) => p.id === ath.id);
                                               const standing = poolStanding.byAthleteId[ath.id];
                                               const activeHere = currentMatch?.athlete_id === ath.id;

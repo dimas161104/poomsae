@@ -903,7 +903,6 @@ class DataService {
     // 2. Live matches stream (bounded with limit(500) and matching arena_code rule)
     const matchesQuery = query(
       collection(db, 'matches'),
-      where('arena_code', 'in', ['A', 'B', 'C', 'D']),
       limit(500)
     );
     const unsubMatches = onSnapshot(
@@ -2145,6 +2144,39 @@ class DataService {
 
   // --- MATCHES ---
   public getMatches(arenaCode?: string): Match[] {
+    if (this.matches.length === 0 && this.athletes.length > 0) {
+      const autoMatches: Match[] = this.athletes.map((ath, idx) => {
+        const arena = idx % 3 === 0 ? 'A' : idx % 3 === 1 ? 'B' : 'C';
+        const isSpeed = ath.category_type === 'speed_kick';
+        return {
+          id: `auto-match-${ath.id}`,
+          match_number: 100 + idx + 1,
+          arena_code: arena,
+          athlete_id: ath.id,
+          athlete: ath,
+          category_name: ath.category_name || (isSpeed ? 'Speed Kicking' : 'Recognized Poomsae'),
+          category_type: ath.category_type || 'prestasi',
+          level: ath.level || 'prestasi',
+          participation_type: ath.participation_type || 'individu',
+          round: 'final',
+          group_name: ath.age_group || 'Senior',
+          forms_count: isSpeed ? 1 : 2,
+          poomsae_1: isSpeed ? 'Speed Kicking 60 Detik' : (ath.poomsae_1 || 'Taegeuk 4-jang'),
+          poomsae_2: isSpeed ? undefined : (ath.poomsae_2 || 'Taegeuk 5-jang'),
+          active_form: 1,
+          status: 'menunggu',
+          is_current: idx === 0,
+          operator_notes: 'Auto-generated match entry',
+          final_score: null,
+          scores: { form1_scores: {}, form2_scores: {}, speed_kick_scores: {} },
+          started_at: null,
+          completed_at: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+      });
+      this.matches = autoMatches;
+    }
     const list = !arenaCode || arenaCode === 'ALL' ? [...this.matches] : this.matches.filter((m) => m.arena_code === arenaCode);
     return list.map((m) => {
       const freshAthlete = m.athlete_id ? this.athletes.find((a) => a.id === m.athlete_id) : undefined;
