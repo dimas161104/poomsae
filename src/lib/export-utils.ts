@@ -586,9 +586,9 @@ export function printIdBaganRecapSheet(matches: Match[], settings: TournamentSet
             <p style="margin-top: 4px; font-size: 10px;">NIP / ID PBTI: .....................</p>
           </div>
           <div class="signature-box">
-            <p>Disahkan oleh,<br/><strong>Ketua Dewan Perwasitan</strong></p>
+            <p>Disahkan oleh,<br/><strong>Technical Delegate (TD)</strong></p>
             <div class="signature-line"></div>
-            <p style="margin-top: 4px; font-size: 10px;">IR-Ref ID: ..........................</p>
+            <p style="margin-top: 4px; font-size: 10px;">TD ID / PBTI: ..........................</p>
           </div>
         </div>
       </body>
