@@ -36,7 +36,7 @@ const Avatar = React.forwardRef<
           variantMap[variant],
           className
         )}
-        {...props as any}
+        {...props as React.HTMLAttributes<HTMLDivElement>}
       >
         {initials}
       </div>

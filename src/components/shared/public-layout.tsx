@@ -2,16 +2,15 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { 
-  Trophy, Calendar, LogIn, Wifi, Shield,
-  Menu, X, BarChart3, Home, LogOut
+  Trophy, LogIn,
+  Menu, X, BarChart3, Home
 } from 'lucide-react';
 
 export function PublicNavbar() {
   const pathname = usePathname();
-  const router = useRouter();
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
   const links = [

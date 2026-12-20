@@ -90,8 +90,22 @@ function TechnicalDelegateDashboard() {
   // Video Penilaian Tab State
   const [selectedVideoMatchId, setSelectedVideoMatchId] = useState<string>('');
   const [activeVideoFormTab, setActiveVideoFormTab] = useState<1 | 2>(1);
-  const [tdNotes, setTdNotes] = useState<Record<string, string>>({});
-  const [tdApprovedMatches, setTdApprovedMatches] = useState<Record<string, boolean>>({});
+  const [tdNotes, setTdNotes] = useState<Record<string, string>>(() => {
+    try {
+      const savedNotes = localStorage.getItem('poomsae_td_notes');
+      return savedNotes ? JSON.parse(savedNotes) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [tdApprovedMatches, setTdApprovedMatches] = useState<Record<string, boolean>>(() => {
+    try {
+      const savedApproved = localStorage.getItem('poomsae_td_approved');
+      return savedApproved ? JSON.parse(savedApproved) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const activeArenas = getActiveArenaCodes(settings.arena_count);
   const tdSession = getRoleSession('td') || getRoleSession('juri');
@@ -111,15 +125,7 @@ function TechnicalDelegateDashboard() {
     return () => unsub();
   }, []);
 
-  // Load saved TD notes from localStorage
-  useEffect(() => {
-    try {
-      const savedNotes = localStorage.getItem('poomsae_td_notes');
-      if (savedNotes) setTdNotes(JSON.parse(savedNotes));
-      const savedApproved = localStorage.getItem('poomsae_td_approved');
-      if (savedApproved) setTdApprovedMatches(JSON.parse(savedApproved));
-    } catch {}
-  }, []);
+
 
   const handleSaveTdNote = (matchId: string, note: string) => {
     const updated = { ...tdNotes, [matchId]: note };

@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import type { RealtimeChannel } from '@supabase/supabase-js';
+import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 
-export function useRealtime<T>(
+export function useRealtime<T extends Record<string, unknown>>(
   table: string,
   options?: {
     event?: 'INSERT' | 'UPDATE' | 'DELETE' | '*';
@@ -13,13 +13,13 @@ export function useRealtime<T>(
   }
 ) {
   const [data, setData] = useState<T[]>([]);
-  const [channel, setChannel] = useState<RealtimeChannel | null>(null);
 
   useEffect(() => {
     const supabase = createClient();
     const ch = supabase
       .channel(`${table}-changes`)
       .on(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         'postgres_changes' as any,
         {
           event: options?.event || '*',
@@ -27,15 +27,17 @@ export function useRealtime<T>(
           table: table,
           filter: options?.filter,
         },
-        (payload: any) => {
-          if (options?.callback) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (payload: RealtimePostgresChangesPayload<any>) => {
+          if (options?.callback && payload.new) {
             options.callback(payload.new as T);
           }
           setData(prev => {
-            const newRecord = payload.new as T & { id: string };
-            const existing = prev.findIndex((item: any) => item.id === newRecord.id);
+            const newRecord = (payload.new || {}) as T & { id: string };
+            const oldRecord = (payload.old || {}) as { id?: string };
+            const existing = prev.findIndex((item: Record<string, unknown>) => item.id === newRecord.id);
             if (payload.eventType === 'DELETE') {
-              return prev.filter((item: any) => item.id !== (payload.old as any).id);
+              return prev.filter((item: Record<string, unknown>) => item.id !== oldRecord.id);
             }
             if (existing >= 0) {
               const updated = [...prev];
@@ -48,14 +50,12 @@ export function useRealtime<T>(
       )
       .subscribe();
 
-    setChannel(ch);
-
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [table, options?.event, options?.filter]);
+  }, [table, options?.event, options?.filter, options?.callback]);
 
-  return { data, channel };
+  return { data };
 }
 
 export function useConnectionStatus() {

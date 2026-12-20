@@ -1,4 +1,5 @@
 'use client';
+/* eslint-disable react-hooks/set-state-in-effect */
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -70,12 +71,14 @@ function AdminContent() {
   const [savingStaffUid, setSavingStaffUid] = useState<string | null>(null);
   const tabParam = searchParams.get('tab');
 
-  const [activeTab, setActiveTab] = useState<'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'reset'>(
-    tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'verifikasi'
+  type AdminTab = 'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'reset';
+
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    tabParam === 'klasemen' ? 'rekap' : (tabParam as AdminTab) || 'verifikasi'
   );
 
   useEffect(() => {
-    setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as any) || 'verifikasi');
+    setActiveTab(tabParam === 'klasemen' ? 'rekap' : (tabParam as AdminTab) || 'verifikasi');
   }, [tabParam]);
 
   const [prestasiAgeFilter, setPrestasiAgeFilter] = useState<string>('ALL');
@@ -157,6 +160,7 @@ function AdminContent() {
   const [bracketDrawings, setBracketDrawings] = useState<Record<string, BracketDrawing>>(
     dbService.getBracketDrawings()
   );
+  const [selectedArenaConsole, setSelectedArenaConsole] = useState<ArenaCode>('A');
 
   // Subscribe to dbService
   useEffect(() => {
@@ -248,7 +252,7 @@ function AdminContent() {
   const [syncingStaffCreds, setSyncingStaffCreds] = useState(false);
   const [editingUserPinId, setEditingUserPinId] = useState<string | null>(null);
   const [editingUserPinValue, setEditingUserPinValue] = useState('');
-  const [selectedArenaConsole, setSelectedArenaConsole] = useState<ArenaCode>('A');
+
   const activeArenas = getActiveArenaCodes(settings.arena_count);
 
   // Persist & restore active branch across page refreshes
@@ -355,6 +359,7 @@ function AdminContent() {
 
   // Settings form state
   const [settingsForm, setSettingsForm] = useState<TournamentSettings>(settings);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => {
     setSettingsForm(settings);
   }, [settings]);
@@ -385,7 +390,7 @@ function AdminContent() {
   };
 
   const handleExportVerifikasiExcel = () => {
-    exportAthletesToExcel(filteredAthletes, `data-verifikasi-atlet-${Date.now()}.xlsx`);
+    exportAthletesToExcel(filteredAthletes, 'data-verifikasi-atlet.xlsx');
   };
 
   const handleUpdateYouTubeUrl = (id: string, url: string, slot: 1 | 2 = 1) => {
@@ -4192,7 +4197,7 @@ function AdminContent() {
                         <label className="block font-bold text-gray-700 mb-1">Posisi Meja</label>
                         <select
                           value={newJudge.position}
-                          onChange={e => setNewJudge({ ...newJudge, position: e.target.value as any })}
+                          onChange={e => setNewJudge({ ...newJudge, position: e.target.value as Judge['position'] })}
                           className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                         >
                           <option value="J1">Juri 1 (J1)</option>
@@ -4256,7 +4261,7 @@ function AdminContent() {
                         <label className="block font-bold text-gray-700 mb-1">Hak Akses (Role)</label>
                         <select
                           value={newUser.role}
-                          onChange={e => setNewUser({ ...newUser, role: e.target.value as any })}
+                          onChange={e => setNewUser({ ...newUser, role: e.target.value as User['role'] })}
                           className="w-full h-9 rounded-lg border border-gray-200 px-2.5 bg-white text-xs font-bold"
                         >
                           <option value="operator">Operator Lapangan</option>
@@ -6775,7 +6780,7 @@ function AdminContent() {
         {/* ============================================================ */}
         {activeTab === 'rekap' && (() => {
           const scoredMatches = [...matches]
-            .filter(m => (m.final_score ?? 0) > 0 || (m.speed_kick_total_points ?? 0) > 0 || m.status === 'selesai')
+            .filter(m => m.status === 'selesai' && ((m.final_score ?? 0) > 0 || (m.speed_kick_total_points ?? 0) > 0))
             .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
 
           const maxJudgeCount = Math.max(

@@ -208,20 +208,7 @@ function detectBranch(
   return fallback === 'speed_kick' ? 'speed_kick' : 'poomsae';
 }
 
-function parseGender(
-  raw: string,
-  isSpeedKick: boolean,
-  isPair: boolean
-): 'Putra' | 'Putri' | 'Campuran' {
-  const v = raw.toLowerCase().trim();
-  if (v === 'putri' || v === 'p' || v === 'perempuan' || v === 'wanita' || v === 'female' || v === 'f') {
-    return 'Putri';
-  }
-  if (!isSpeedKick && (v === 'campuran' || v === 'mix' || v === 'mixed' || (isPair && v === 'c'))) {
-    return 'Campuran';
-  }
-  return 'Putra';
-}
+
 
 function parseForm2StartSecondsInput(raw: string): number | null {
   const trimmed = raw.trim();

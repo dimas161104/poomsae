@@ -1,4 +1,5 @@
 'use client';
+/* eslint-disable react-hooks/set-state-in-effect */
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
@@ -191,6 +192,7 @@ export default function MediaProjectorPage() {
   );
   const form2Ready = mediaSummary.form2Score !== null;
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => {
     if (!isTwoForms) {
       setRevealFinalScore(true);

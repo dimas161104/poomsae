@@ -26,6 +26,7 @@ export function RecapModal({ isOpen, onClose, matches, settings }: RecapModalPro
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const filteredMatches = matches.filter(m => {
+    if (m.status !== 'selesai' || ((m.final_score ?? 0) <= 0 && (m.speed_kick_total_points ?? 0) <= 0)) return false;
     if (selectedArena !== 'ALL' && m.arena_code !== selectedArena) return false;
     if (selectedCategory === 'poomsae' && m.category_type === 'speed_kick') return false;
     if (selectedCategory === 'speed_kick' && m.category_type !== 'speed_kick') return false;
