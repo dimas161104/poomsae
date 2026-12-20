@@ -1,5 +1,6 @@
-import { Match, TournamentSettings } from '@/types/database';
-import { getMatchJudgeScoreBreakdown } from '@/lib/bracket-logic';
+import * as XLSX from 'xlsx';
+import { Athlete, BracketDrawing, Match, TournamentSettings } from '@/types/database';
+import { getMatchJudgeScoreBreakdown, groupPrestasiAthletes, groupPemulaByClass, groupSpeedKickAthletes } from '@/lib/bracket-logic';
 
 function escapeCsvCell(value: string): string {
   return `"${value.replace(/"/g, '""')}"`;
@@ -273,3 +274,129 @@ export function printRecapSheet(matches: Match[], settings: TournamentSettings, 
   printWindow.document.write(html);
   printWindow.document.close();
 }
+
+/**
+ * Generates and triggers download of Excel (.xlsx) file for athlete verification data
+ */
+export function exportAthletesToExcel(athletesToExport: Athlete[], filename = 'data-verifikasi-atlet.xlsx') {
+  const data = athletesToExport.map((a, idx) => ({
+    'No': idx + 1,
+    'ID Bagan': a.idbagan || '-',
+    'Nama Lengkap': a.name || '-',
+    'Partner Pair (Atlet 2)': a.athlete2_name || '-',
+    'Cabang Lomba': a.category_type === 'speed_kick' ? 'Speed Kicking' : 'Poomsae',
+    'Tingkatan': a.level ? a.level.toUpperCase() : '-',
+    'Tipe Partisipasi': a.participation_type ? a.participation_type.toUpperCase() : 'INDIVIDU',
+    'Kelompok Umur': a.age_group || '-',
+    'Gender': a.gender || '-',
+    'Tingkatan Sabuk': a.dan_level || '-',
+    'Kontingen': a.contingent || '-',
+    'Provinsi': a.province || '-',
+    'Status Verifikasi': a.verification_status ? a.verification_status.toUpperCase() : '-',
+    'Poomsae / Gerakan 1': a.poomsae_1 || '-',
+    'Poomsae / Gerakan 2': a.poomsae_2 || '-',
+    'Link YouTube 1': a.youtube_url || '-',
+    'Link YouTube 2': a.youtube_url_2 || '-',
+  }));
+
+  const worksheet = XLSX.utils.json_to_sheet(data);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Verifikasi Atlet');
+  XLSX.writeFile(workbook, filename);
+}
+
+/**
+ * Generates and triggers download of Excel (.xlsx) file for all tournament bracket drawings (Prestasi, Pemula, Speed Kicking)
+ */
+export function exportBracketsToExcel(
+  athletes: Athlete[],
+  drawings: Record<string, BracketDrawing>,
+  filename = `data-bagan-pertandingan-${Date.now()}.xlsx`
+) {
+  const workbook = XLSX.utils.book_new();
+
+  // 1. Bagan Prestasi Sheet
+  const prestasiClasses = groupPrestasiAthletes(athletes, drawings);
+  const prestasiRows: Record<string, string | number>[] = [];
+  let pIdx = 1;
+  for (const cls of prestasiClasses) {
+    cls.athletes.forEach((ath, athIdx) => {
+      prestasiRows.push({
+        'No': pIdx++,
+        'ID Bagan': ath.idbagan || '-',
+        'Kelas / Kategori': cls.className,
+        'Tipe Poomsae': cls.poomsaeType,
+        'Urutan Tampil': athIdx + 1,
+        'Nama Atlet': ath.name || '-',
+        'Partner Pair': ath.athlete2_name || '-',
+        'Gender': cls.gender,
+        'Kelompok Umur': cls.ageGroup,
+        'Kontingen': ath.contingent || '-',
+        'Provinsi': ath.province || '-',
+        'Status Drawing': cls.isDrawn ? 'Sudah Di-drawing' : 'Belum Di-drawing',
+      });
+    });
+  }
+  const prestasiSheet = XLSX.utils.json_to_sheet(prestasiRows);
+  XLSX.utils.book_append_sheet(workbook, prestasiSheet, 'Bagan Prestasi');
+
+  // 2. Bagan Pemula Sheet
+  const pemulaClasses = groupPemulaByClass(athletes, drawings, 3);
+  const pemulaRows: Record<string, string | number>[] = [];
+  let pemIdx = 1;
+  for (const cls of pemulaClasses) {
+    cls.pools.forEach((pool) => {
+      pool.athletes.forEach((ath, aIdx) => {
+        pemulaRows.push({
+          'No': pemIdx++,
+          'Pool': pool.poolCode,
+          'ID Bagan': ath.idbagan || '-',
+          'Kelas / Kategori': cls.className,
+          'Nama Pool': pool.groupName,
+          'Urutan Tampil': aIdx + 1,
+          'Nama Atlet': ath.name || '-',
+          'Partner Pair': ath.athlete2_name || '-',
+          'Gender': cls.gender,
+          'Kelompok Umur': cls.ageGroup,
+          'Kontingen': ath.contingent || '-',
+          'Provinsi': ath.province || '-',
+          'Status Drawing': cls.isDrawn ? 'Sudah Di-drawing' : 'Belum Di-drawing',
+        });
+      });
+    });
+  }
+  const pemulaSheet = XLSX.utils.json_to_sheet(pemulaRows);
+  XLSX.utils.book_append_sheet(workbook, pemulaSheet, 'Bagan Pemula');
+
+  // 3. Bagan Speed Kicking Sheet
+  const speedClasses = groupSpeedKickAthletes(athletes, drawings, 3);
+  const speedRows: Record<string, string | number>[] = [];
+  let sIdx = 1;
+  for (const cls of speedClasses) {
+    cls.pools.forEach((pool) => {
+      pool.athletes.forEach((ath, aIdx) => {
+        speedRows.push({
+          'No': sIdx++,
+          'Pool': pool.poolCode,
+          'ID Bagan': ath.idbagan || '-',
+          'Kelas / Kategori': cls.className,
+          'Nama Pool': pool.groupName,
+          'Urutan Tampil': aIdx + 1,
+          'Nama Atlet': ath.name || '-',
+          'Partner Pair': ath.athlete2_name || '-',
+          'Gender': cls.gender,
+          'Kelompok Umur': cls.ageGroup,
+          'Kontingen': ath.contingent || '-',
+          'Provinsi': ath.province || '-',
+          'Status Drawing': cls.isDrawn ? 'Sudah Di-drawing' : 'Belum Di-drawing',
+        });
+      });
+    });
+  }
+  const speedSheet = XLSX.utils.json_to_sheet(speedRows);
+  XLSX.utils.book_append_sheet(workbook, speedSheet, 'Bagan Speed Kicking');
+
+  XLSX.writeFile(workbook, filename);
+}
+
+

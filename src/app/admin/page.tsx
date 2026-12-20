@@ -58,6 +58,7 @@ import {
 } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { ImportAthletesModal } from '@/components/shared/import-athletes';
+import { exportAthletesToExcel } from '@/lib/export-utils';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 function AdminContent() {
@@ -381,6 +382,10 @@ function AdminContent() {
       dbService.updateAthlete(updated);
     });
     setAlertMessage(`Berhasil memverifikasi ${targets.length} atlet sekaligus!`);
+  };
+
+  const handleExportVerifikasiExcel = () => {
+    exportAthletesToExcel(filteredAthletes, `data-verifikasi-atlet-${Date.now()}.xlsx`);
   };
 
   const handleUpdateYouTubeUrl = (id: string, url: string, slot: 1 | 2 = 1) => {
@@ -2160,10 +2165,9 @@ function AdminContent() {
                     <Database className="w-4 h-4 text-amber-600" /> Login Google untuk Sync Firestore
                   </Button>
                 )}
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  onClick={() => setIsRecapOpen(true)}
+                
+                       <Button
+                         onClick={() => setIsRecapOpen(true)}
                   className="text-xs font-bold gap-1.5"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Buka Rekap Skor
@@ -2951,7 +2955,16 @@ function AdminContent() {
                     variant="outline"
                     size="sm"
                     disabled={filteredAthletes.length === 0}
-                    onClick={handleVerifyAllAthletes}
+                    onClick={handleExportVerifikasiExcel}
+                   >
+                     <Download className="w-4 h-4 text-emerald-600" /> Export Excel ({filteredAthletes.length})
+                   </Button>
+                   <Button
+                     type="button"
+                     variant="outline"
+                     size="sm"
+                     disabled={filteredAthletes.length === 0}
+                     onClick={handleVerifyAllAthletes}
                     className="text-xs font-bold gap-1.5 border-emerald-300 text-emerald-800 hover:bg-emerald-50 disabled:opacity-45"
                   >
                     <CheckCircle className="w-4 h-4 text-emerald-600" /> Verifikasi Semua ({filteredAthletes.length})
