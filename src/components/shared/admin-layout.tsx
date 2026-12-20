@@ -25,6 +25,7 @@ import {
   UserPlus,
   Users,
   Zap,
+  Radio,
 } from 'lucide-react';
 import { clearAllSessions } from '@/lib/session';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
@@ -44,6 +45,7 @@ const adminMenuItems: MenuItem[] = [
   { href: '/admin?tab=pemula', label: 'Bagan Pemula', icon: Users },
   { href: '/admin?tab=speedkick', label: 'Bagan Speed Kicking', icon: Zap },
   { href: '/admin?tab=rekap', label: 'Rekap & Ekspor', icon: BarChart3 },
+  { href: '/admin?tab=monitor', label: 'Monitor & Inspeksi Juri', icon: Radio },
   { href: '/media', label: 'Layar Proyektor Media', icon: Monitor },
   { href: '/monitor', label: 'Klasemen Publik', icon: Trophy },
   { href: '/admin?tab=reset', label: 'Reset Turnamen', icon: RotateCcw, danger: true },

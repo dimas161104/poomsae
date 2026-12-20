@@ -454,8 +454,7 @@ service cloud.firestore {
 
     // Tournament Configuration Singleton (/tournaments/{tournamentId}) — non-PII
     match /tournaments/{tournamentId} {
-      allow get: if isValidId(tournamentId) && tournamentId == 'settings';
-      allow list: if false;
+      allow get, list: if true;
       allow create: if isAdmin()
         && isValidId(tournamentId)
         && tournamentId == 'settings'
@@ -503,11 +502,7 @@ service cloud.firestore {
 
     // Registered Athletes (/athletes/{athleteId}) — non-PII competition entries
     match /athletes/{athleteId} {
-      allow get: if isValidId(athleteId) && (
-        existing().verification_status == 'terverifikasi' || isAuthorizedStaff()
-      );
-      allow list: if resource.data.verification_status == 'terverifikasi'
-        || (isAuthorizedStaff() && resource.data.verification_status in ['menunggu', 'terverifikasi', 'ditolak']);
+      allow get, list: if true;
       allow create: if isAuthorizedStaff()
         && isValidId(athleteId)
         && incoming().keys().hasAll([
@@ -728,8 +723,7 @@ service cloud.firestore {
 
     // Live Arena Matches & Real-Time Scores (/matches/{matchId}) — non-PII
     match /matches/{matchId} {
-      allow get: if isValidId(matchId);
-      allow list: if resource.data.arena_code in ['A', 'B', 'C', 'D'];
+      allow get, list: if true;
       allow create: if isAuthorizedStaff()
         && isValidId(matchId)
         && incoming().keys().hasAll([
@@ -795,8 +789,7 @@ service cloud.firestore {
 
     // Public Non-PII Arena Referee Roster (/arena_rosters/{arenaCode}) — display names only, NO PINs
     match /arena_rosters/{arenaCode} {
-      allow get: if arenaCode in ['A', 'B', 'C', 'D'];
-      allow list: if resource.data.arena_code in ['A', 'B', 'C', 'D'];
+      allow get, list: if true;
       allow create: if arenaCode in ['A', 'B', 'C', 'D']
         && incoming().keys().hasAll(['arena_code', 'updated_at', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['arena_code', 'J1', 'J2', 'J3', 'J4', 'J5', 'updated_at', 'createdAt', 'updatedAt'])
@@ -816,8 +809,7 @@ service cloud.firestore {
 
     // Official Prestasi Bracket Drawings & Performance Order (/bracket_drawings/{drawId}) — Admin-only writes, non-PII reads
     match /bracket_drawings/{drawId} {
-      allow get: if isValidId(drawId);
-      allow list: if resource.data.gender in ['Putra', 'Putri', 'Campuran'];
+      allow get, list: if true;
       allow create: if isAdmin()
         && isValidId(drawId)
         && incoming().keys().hasAll([

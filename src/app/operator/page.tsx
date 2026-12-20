@@ -2109,11 +2109,15 @@ export default function OperatorPage() {
                                           <>
                                             <Play className="w-3 h-3 mr-1" /> Aktif di Wasit
                                           </>
-                                        ) : scoredMatch ? (
-                                          <>
-                                            <CheckCircle className="w-3 h-3 mr-1" /> Nilai Ulang
-                                          </>
-                                        ) : (
+                                        ) : scoredMatch && (scoredMatch.final_score !== null || scoredMatch.speed_kick_total_points !== null) ? (
+                                           <>
+                                             <CheckCircle className="w-3 h-3 mr-1" /> Nilai: {formatScore(scoredMatch.speed_kick_total_points ?? scoredMatch.final_score ?? 0)}
+                                           </>
+                                         ) : scoredMatch ? (
+                                           <>
+                                             <CheckCircle className="w-3 h-3 mr-1" /> Nilai Ulang
+                                           </>
+                                         ) : (
                                           <>
                                             <Play className="w-3 h-3 mr-1" /> Tampilkan
                                           </>

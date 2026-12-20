@@ -10,7 +10,7 @@ import {
   RotateCcw, Download, Plus, Trash2, Edit, Save, RefreshCw,
   Video, Eye, Filter, ArrowRight, ArrowUp, ArrowDown, UserCheck, UserX, Award, Activity,
   GitBranch, Monitor, BarChart3, Search, Play, Pause, Clock, ExternalLink,
-  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus, Zap, SlidersHorizontal, ListOrdered
+  Upload, FileSpreadsheet, Printer, Shuffle, UserPlus, Zap, SlidersHorizontal, ListOrdered, Radio
 } from 'lucide-react';
 import { AdminLayout } from '@/components/shared/admin-layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -59,7 +59,7 @@ import {
 } from '@/lib/bracket-logic';
 import { RecapModal } from '@/components/shared/recap-modal';
 import { ImportAthletesModal } from '@/components/shared/import-athletes';
-import { exportAthletesToExcel } from '@/lib/export-utils';
+import { exportAthletesToExcel, exportMatchesToCSV, printRecapSheet } from '@/lib/export-utils';
 import { useFirebaseAuth } from '@/components/shared/firebase-provider';
 
 function AdminContent() {
@@ -71,7 +71,7 @@ function AdminContent() {
   const [savingStaffUid, setSavingStaffUid] = useState<string | null>(null);
   const tabParam = searchParams.get('tab');
 
-  type AdminTab = 'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'reset';
+  type AdminTab = 'console' | 'settings' | 'pendaftaran' | 'verifikasi' | 'wasit' | 'bracket' | 'pemula' | 'speedkick' | 'rekap' | 'monitor' | 'reset';
 
   const [activeTab, setActiveTab] = useState<AdminTab>(
     tabParam === 'klasemen' ? 'rekap' : (tabParam as AdminTab) || 'verifikasi'
@@ -6780,8 +6780,22 @@ function AdminContent() {
         {/* ============================================================ */}
         {activeTab === 'rekap' && (() => {
           const scoredMatches = [...matches]
-            .filter(m => m.status === 'selesai' && ((m.final_score ?? 0) > 0 || (m.speed_kick_total_points ?? 0) > 0))
-            .sort((a, b) => (b.final_score ?? 0) - (a.final_score ?? 0));
+            .map((m) => {
+              const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+              const isMatchSpeed = m.category_type === 'speed_kick';
+              const positions = breakdown.positions;
+              const allDone = isMatchSpeed
+                ? positions.length > 0 && positions.every((pos) => Boolean(m.scores?.speed_kick_scores?.[pos]))
+                : positions.length > 0 && positions.every((pos) => Boolean(m.scores?.form1_scores?.[pos]));
+              return { match: m, breakdown, allDone };
+            })
+            .filter(({ match, breakdown, allDone }) => (allDone || match.status === 'selesai' || match.final_score !== null || match.speed_kick_total_points !== null) && (breakdown.overallAverage ?? 0) > 0)
+            .map(item => item.match)
+            .sort((a, b) => {
+              const bAvg = getMatchJudgeScoreBreakdown(b, settings).overallAverage ?? 0;
+              const aAvg = getMatchJudgeScoreBreakdown(a, settings).overallAverage ?? 0;
+              return bAvg - aAvg;
+            });
 
           const maxJudgeCount = Math.max(
             settings.judges_per_session === 5 ? 5 : 3,
@@ -6812,6 +6826,22 @@ function AdminContent() {
                         className="text-xs font-bold border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800 gap-2 px-3.5 h-9 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" /> Hapus Hasil Penilaian
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => exportMatchesToCSV(scoredMatches.length > 0 ? scoredMatches : matches, settings.name, 'Rekap_Penilaian_Admin', settings)}
+                        className="text-xs font-bold border-gray-300 text-gray-700 hover:bg-gray-100 gap-1.5 px-3 h-9 cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Ekspor CSV
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => printRecapSheet(scoredMatches.length > 0 ? scoredMatches : matches, settings)}
+                        className="text-xs font-bold border-gray-300 text-gray-700 hover:bg-gray-100 gap-1.5 px-3 h-9 cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4 text-[#C8102E]" /> Cetak Lembar Rekap
                       </Button>
                       <Button
                         onClick={() => setIsRecapOpen(true)}
@@ -6924,6 +6954,255 @@ function AdminContent() {
                           <tr>
                             <td colSpan={9 + judgeCols.length} className="py-8 text-center text-gray-400 italic">
                               Belum ada skor pertandingan yang masuk.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          );
+        })()}
+
+        {/* ============================================================ */}
+        {/* TAB 7: MONITOR & INSPEKSI JURI (TD STYLE) */}
+        {/* ============================================================ */}
+        {activeTab === 'monitor' && (() => {
+          // eslint-disable-next-line react-hooks/rules-of-hooks
+          const [adminArenaFilter, setAdminArenaFilter] = useState<string>('ALL');
+          // eslint-disable-next-line react-hooks/rules-of-hooks
+          const [adminStatusFilter, setAdminStatusFilter] = useState<string>('ALL');
+          // eslint-disable-next-line react-hooks/rules-of-hooks
+          const [adminCatFilter, setAdminCatFilter] = useState<string>('ALL');
+          // eslint-disable-next-line react-hooks/rules-of-hooks
+          const [adminSearch, setAdminSearch] = useState<string>('');
+
+          const filteredMonitorMatches = matches.filter((m) => {
+            if (adminArenaFilter !== 'ALL' && m.arena_code !== adminArenaFilter) return false;
+            if (adminCatFilter === 'speed_kick' && m.category_type !== 'speed_kick') return false;
+            if (adminCatFilter === 'poomsae' && m.category_type === 'speed_kick') return false;
+            
+            const isCompleted = m.status === 'selesai' || m.final_score !== null;
+            const isOngoing = m.is_current || m.status === 'aktif';
+            if (adminStatusFilter === 'completed' && !isCompleted) return false;
+            if (adminStatusFilter === 'ongoing' && !isOngoing) return false;
+            if (adminStatusFilter === 'pending' && (isCompleted || isOngoing)) return false;
+
+            if (adminSearch.trim()) {
+              const q = adminSearch.toLowerCase();
+              const num = String(m.match_number || '');
+              const athName = (m.athlete?.name || '').toLowerCase();
+              const athCont = (m.athlete?.contingent || '').toLowerCase();
+              const catName = (m.category_name || '').toLowerCase();
+              if (!num.includes(q) && !athName.includes(q) && !athCont.includes(q) && !catName.includes(q)) {
+                return false;
+              }
+            }
+            return true;
+          }).sort((a, b) => (a.match_number || 0) - (b.match_number || 0));
+
+          const maxJCount = Math.max(
+            settings.judges_per_session === 5 ? 5 : 3,
+            ...filteredMonitorMatches.map((m) => getMatchJudgeScoreBreakdown(m, settings).positions.length)
+          );
+          const jCols = Array.from({ length: maxJCount }, (_, i) => `J${i + 1}`);
+
+          return (
+            <div className="space-y-6">
+              <Card className="border-t-4 border-t-[#C8102E]">
+                <CardHeader className="pb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Radio className="w-5 h-5 text-[#C8102E] animate-pulse" />
+                        Monitor &amp; Inspeksi Penilaian Arena (TD Style)
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Pantau jalannya pertandingan di semua lapangan, periksa rincian skor tiap juri, dan lakukan reset penilaian per partai jika diperlukan.
+                      </CardDescription>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => exportMatchesToCSV(filteredMonitorMatches.length > 0 ? filteredMonitorMatches : matches, settings.name, 'Monitor_Penilaian_Admin', settings)}
+                        className="text-xs font-bold border-gray-300 text-gray-700 hover:bg-gray-100 gap-1.5 px-3 h-9 cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Ekspor CSV
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => printRecapSheet(filteredMonitorMatches.length > 0 ? filteredMonitorMatches : matches, settings)}
+                        className="text-xs font-bold border-gray-300 text-gray-700 hover:bg-gray-100 gap-1.5 px-3 h-9 cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4 text-[#C8102E]" /> Cetak Lembar Rekap
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {/* Filters Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-gray-50 p-3 rounded-xl border border-gray-200">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center bg-white p-0.5 rounded-lg border border-gray-300">
+                        <button
+                          type="button"
+                          onClick={() => setAdminArenaFilter('ALL')}
+                          className={`px-2.5 py-1 rounded text-xs font-bold transition-all cursor-pointer ${
+                            adminArenaFilter === 'ALL' ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-700 hover:bg-gray-100'
+                          }`}
+                        >
+                          Semua Lapangan
+                        </button>
+                        {activeArenas.map((ar) => (
+                          <button
+                            key={ar}
+                            type="button"
+                            onClick={() => setAdminArenaFilter(ar)}
+                            className={`px-2.5 py-1 rounded text-xs font-bold transition-all cursor-pointer ${
+                              adminArenaFilter === ar ? 'bg-[#C8102E] text-white shadow-xs' : 'text-gray-700 hover:bg-gray-100'
+                            }`}
+                          >
+                            Lap {ar}
+                          </button>
+                        ))}
+                      </div>
+
+                      <select
+                        className="h-8 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold text-gray-700"
+                        value={adminStatusFilter}
+                        onChange={(e) => setAdminStatusFilter(e.target.value)}
+                      >
+                        <option value="ALL">Semua Status</option>
+                        <option value="completed">Selesai Dinilai</option>
+                        <option value="ongoing">Sedang Berlangsung (Live)</option>
+                        <option value="pending">Menunggu Giliran</option>
+                      </select>
+
+                      <select
+                        className="h-8 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-semibold text-gray-700"
+                        value={adminCatFilter}
+                        onChange={(e) => setAdminCatFilter(e.target.value)}
+                      >
+                        <option value="ALL">Semua Kategori</option>
+                        <option value="poomsae">Poomsae</option>
+                        <option value="speed_kick">Speed Kicking</option>
+                      </select>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-gray-400" />
+                      <Input
+                        type="text"
+                        placeholder="Cari partai, atlet, kontingen..."
+                        value={adminSearch}
+                        onChange={(e) => setAdminSearch(e.target.value)}
+                        className="h-8 pl-8 pr-3 text-xs w-60 bg-white border-gray-300"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-gray-200 bg-gray-50 text-gray-600 font-bold uppercase text-[10px]">
+                          <th className="py-2.5 px-3">Partai</th>
+                          <th className="py-2.5 px-2 text-center">Lap</th>
+                          <th className="py-2.5 px-3">Nama Atlet</th>
+                          <th className="py-2.5 px-3">Kategori</th>
+                          <th className="py-2.5 px-2 text-center">Status</th>
+                          {jCols.map((pos) => (
+                            <th key={pos} className="py-2.5 px-2 text-center">{pos}</th>
+                          ))}
+                          <th className="py-2.5 px-3 text-center">Form 1</th>
+                          <th className="py-2.5 px-3 text-center">Form 2</th>
+                          <th className="py-2.5 px-3 text-center">Nilai Akhir</th>
+                          <th className="py-2.5 px-3 text-center">Aksi / Reset Partai</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {filteredMonitorMatches.map((m) => {
+                          const breakdown = getMatchJudgeScoreBreakdown(m, settings);
+                          const isCompleted = m.status === 'selesai' || m.final_score !== null;
+                          const isOngoing = m.is_current || m.status === 'aktif';
+
+                          return (
+                            <tr key={m.id} className="hover:bg-gray-50">
+                              <td className="py-3 px-3 font-black text-sm text-[#C8102E]">
+                                #{m.match_number}
+                              </td>
+                              <td className="py-3 px-2 text-center font-bold">
+                                {m.arena_code}
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="font-bold text-gray-900">{m.athlete?.name || '-'}</div>
+                                {m.athlete?.athlete2_name && (
+                                  <div className="text-[11px] font-semibold text-rose-600">& {m.athlete.athlete2_name} (Pair)</div>
+                                )}
+                                <div className="text-[10px] text-gray-500">{m.athlete?.contingent || '-'}</div>
+                              </td>
+                              <td className="py-3 px-3 font-semibold text-gray-700">{m.category_name}</td>
+                              <td className="py-3 px-2 text-center">
+                                {isCompleted ? (
+                                  <Badge className="bg-emerald-600 text-white text-[10px]">Selesai</Badge>
+                                ) : isOngoing ? (
+                                  <Badge className="bg-amber-500 text-white text-[10px] animate-pulse">Live</Badge>
+                                ) : (
+                                  <Badge variant="secondary" className="text-[10px]">Menunggu</Badge>
+                                )}
+                              </td>
+                              {jCols.map((pos) => {
+                                const j = breakdown.perJudge.find((item) => item.position === pos);
+                                if (!j || !j.hasScore) {
+                                  return (
+                                    <td key={pos} className="py-3 px-2 text-center font-mono text-gray-300">-</td>
+                                  );
+                                }
+                                return (
+                                  <td key={pos} className="py-3 px-2 text-center font-mono font-bold text-gray-800">
+                                    {breakdown.isSpeedKick
+                                      ? (j.speedKickPoints ?? 0).toFixed(1)
+                                      : (j.combinedScore ?? 0).toFixed(3)}
+                                  </td>
+                                );
+                              })}
+                              <td className="py-3 px-3 text-center font-mono">
+                                {breakdown.form1Average !== null ? breakdown.form1Average.toFixed(3) : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono">
+                                {breakdown.form2Average !== null ? breakdown.form2Average.toFixed(3) : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono font-black text-sm text-[#C8102E]">
+                                {breakdown.overallAverage !== null
+                                  ? breakdown.isSpeedKick
+                                    ? `${breakdown.overallAverage.toFixed(2)} pts`
+                                    : breakdown.overallAverage.toFixed(3)
+                                  : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-center">
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setScoreToClear(m)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 hover:text-red-700 text-[11px] font-bold transition-colors cursor-pointer"
+                                    title="Hapus / reset nilai partai ini"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Reset Nilai</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredMonitorMatches.length === 0 && (
+                          <tr>
+                            <td colSpan={7 + jCols.length} className="py-8 text-center text-gray-400 italic">
+                              Tidak ada pertandingan yang ditemukan.
                             </td>
                           </tr>
                         )}

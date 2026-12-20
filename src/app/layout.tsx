@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { FirebaseProvider } from "@/components/shared/firebase-provider";
 
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: "Poomsae Online - Digital Tournament Scoring System",
   description: "Sistem penilaian digital Taekwondo Poomsae - Platform resmi kejuaraan nasional dengan standar WT (World Taekwondo)",

@@ -918,10 +918,7 @@ class DataService {
             list.push(d.data() as Match);
           });
           list.sort((a, b) => a.match_number - b.match_number);
-          this.matches = list;
-          this.saveLocalSliceAndNotify('matches');
-        } else if (this.hasReceivedCloudMatches || this.firestoreSyncedDocs.settings) {
-          this.matches = [];
+          this.matches = this.mergeIncomingMatchesSafely(this.matches, list);
           this.saveLocalSliceAndNotify('matches');
         }
       },
@@ -2148,8 +2145,11 @@ class DataService {
 
   // --- MATCHES ---
   public getMatches(arenaCode?: string): Match[] {
-    if (!arenaCode || arenaCode === 'ALL') return [...this.matches];
-    return this.matches.filter((m) => m.arena_code === arenaCode);
+    const list = !arenaCode || arenaCode === 'ALL' ? [...this.matches] : this.matches.filter((m) => m.arena_code === arenaCode);
+    return list.map((m) => {
+      const freshAthlete = m.athlete_id ? this.athletes.find((a) => a.id === m.athlete_id) : undefined;
+      return freshAthlete ? { ...m, athlete: freshAthlete } : m;
+    });
   }
 
   public getMatch(id: string): Match | undefined {
